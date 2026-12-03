@@ -54,6 +54,43 @@ python -m streamlit run app.py
 Na primeira execução não há dados reais: colete-os pela página **Dados e atualizações**
 ou com os scripts abaixo.
 
+## Nova interface: Betting Intelligence (API + web)
+
+Uma segunda interface, em migração gradual a partir do Streamlit (que continua funcionando),
+voltada a apostas com valor esperado positivo:
+
+- `src/betting/`: odds, EV, edge, classificação, 11 mercados de props, ratings de times,
+  múltiplas com correlação (cópula gaussiana), calibração das probabilidades e Bet Tracker.
+- `api/`: FastAPI sobre esse núcleo (`/api/board`, `/api/games`, `/api/players`, `/api/parlay`,
+  `/api/bets`, `/api/model/performance`, `/api/odds/refresh`; documentação em `/docs`).
+- `web/`: Next.js + TypeScript + Tailwind + shadcn/ui + Recharts, tema escuro, com as páginas
+  Overview, Jogos do Dia, Betting Intelligence, Player Props, Game Analysis, Parlay Builder,
+  Player Explorer, Team Analytics, Model Performance e Bet Tracker.
+
+Requer Node.js 20+ além do Python. Em dois terminais:
+
+```bash
+pip install -r requirements-api.txt
+python -m uvicorn api.main:app --reload --port 8000     # ou: make api
+
+cd web && npm ci && npm run dev                         # ou: make web-install web
+```
+
+Abra http://localhost:3000.
+
+| Variável | Onde | Para quê |
+|---|---|---|
+| `NBA_ODDS_API_KEY` | API | Chave da The Odds API. **Sem ela, nenhuma odd é exibida**: os cards mostram “odd indisponível”, sem EV nem edge, e nenhum palpite passa de “Sem vantagem estatística”. |
+| `NBA_TRACKER_PATH` | API | Banco do Bet Tracker (padrão `data/bet_tracker.sqlite`). |
+| `NBA_WEB_ORIGINS` | API | Origens liberadas no CORS, separadas por vírgula (padrão `http://localhost:3000`). |
+| `NEXT_PUBLIC_API_URL` | web | Endereço da API (padrão `http://localhost:8000`). |
+
+Como ler os números: a probabilidade exibida é **calibrada** com os 14 dias anteriores (Platt);
+EV = p × odd − 1 (descontando a chance de empate na linha); edge = p − 1/odd. A classificação exige
+EV e edge mínimos e cai quando o jogador não está confirmado, a linha se moveu ou a amostra é curta.
+Confiança estatística mede a solidez da estimativa, não a chance de acerto. Detalhes e limitações
+em [docs/EVOLUCAO_PLATAFORMA.md](docs/EVOLUCAO_PLATAFORMA.md).
+
 ## Dados e scripts principais
 
 Os dados ficam em `data/` (banco SQLite `data/nba.db`, que **não** é versionado).

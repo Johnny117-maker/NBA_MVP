@@ -1,15 +1,15 @@
 # Atalhos para Linux/macOS (no Windows, use os .bat da pasta windows/).
-# Uso: make install | run | test | lint | typecheck | update-data | retrain
+# Uso: make install | run | api | web-install | web | test | lint | typecheck | update-data | retrain
 # Para usar outro Python:  make PYTHON=python3.12 install
 PYTHON ?= python3
 VENV   ?= .venv
 BIN    := $(VENV)/bin
 PORT   ?= 8501
 
-.PHONY: help install run test coverage lint typecheck check update-data retrain
+.PHONY: help install run api web-install web web-check test coverage lint typecheck check update-data retrain
 
 help:
-	@echo "Alvos: install, run, test, coverage, lint, typecheck, check, update-data, retrain"
+	@echo "Alvos: install, run, api, web-install, web, web-check, test, coverage, lint, typecheck, check, update-data, retrain"
 
 $(BIN)/python:
 	$(PYTHON) -m venv $(VENV)
@@ -20,6 +20,19 @@ install: $(BIN)/python
 
 run: $(BIN)/python
 	$(BIN)/python -m streamlit run app.py --server.port $(PORT)
+
+# Nova interface: API (FastAPI, porta 8000) + frontend Next.js em web/ (porta 3000).
+api: $(BIN)/python
+	$(BIN)/python -m uvicorn api.main:app --reload --port 8000
+
+web-install:
+	cd web && npm ci
+
+web:
+	cd web && npm run dev
+
+web-check:
+	cd web && npx tsc --noEmit && npm run lint && npm run build
 
 test: $(BIN)/python
 	$(BIN)/python -m pytest -q
