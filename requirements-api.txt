@@ -1,0 +1,4 @@
+# API (FastAPI) que alimenta o frontend Next.js em web/. O Streamlit continua usando só requirements.txt.
+-r requirements.txt
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1

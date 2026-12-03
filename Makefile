@@ -31,7 +31,7 @@ lint: $(BIN)/python
 	$(BIN)/python -m ruff check .
 
 typecheck: $(BIN)/python
-	$(BIN)/python -m mypy src pages app.py desktop_launcher.py scripts
+	$(BIN)/python -m mypy src api pages app.py desktop_launcher.py scripts
 
 # Os mesmos três comandos do CI.
 check: lint typecheck test

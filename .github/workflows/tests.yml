@@ -23,6 +23,7 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements.txt
+            requirements-api.txt
             requirements-dev.txt
       - name: Instalar dependencias
         run: |
@@ -31,9 +32,9 @@ jobs:
       - name: Lint (ruff)
         run: python -m ruff check .
       - name: Checagem de tipos Linux (mypy)
-        run: python -m mypy --platform linux src pages app.py desktop_launcher.py scripts
+        run: python -m mypy --platform linux src api pages app.py desktop_launcher.py scripts
       - name: Checagem de tipos Windows (mypy)
-        run: python -m mypy --platform win32 src pages app.py desktop_launcher.py scripts
+        run: python -m mypy --platform win32 src api pages app.py desktop_launcher.py scripts
       - name: Executar testes com cobertura
         run: python -m pytest -q --cov --cov-report=term --cov-report=xml
       - name: Guardar o relatorio de cobertura

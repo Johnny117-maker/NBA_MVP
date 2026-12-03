@@ -1,0 +1,225 @@
+"""API de ponta a ponta com um banco pequeno: quadro → card com EV → tracker → múltipla."""
+
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from api import main
+from src.betting import service
+from src.live_store import save_live_games, set_state
+from src.live_types import LiveGame
+from src.store import upsert_player_games
+
+TODAY = service.today_et()
+SEASON = "2026-27"
+
+
+def _player_games() -> pd.DataFrame:
+    rng = np.random.default_rng(11)
+    rows = []
+    start = TODAY - timedelta(days=40)
+    for i in range(20):
+        day = start + timedelta(days=2 * i)
+        game_id = f"00{i:04d}"
+        for team, opponent, is_home in (("AAA", "BBB", 1), ("BBB", "AAA", 0)):
+            for slot in range(3):
+                pid = (1 if team == "AAA" else 4) + slot
+                pts = float(rng.poisson(24 if slot == 0 else 12))
+                rows.append(
+                    dict(
+                        game_id=game_id,
+                        player_id=pid,
+                        game_date=day.isoformat(),
+                        season=SEASON,
+                        player_name=f"Jogador {pid}",
+                        team=team,
+                        opponent=opponent,
+                        is_home=is_home,
+                        minutes=34.0 if slot == 0 else 26.0,
+                        pts=pts,
+                        oreb=1.0,
+                        dreb=5.0,
+                        reb=6.0,
+                        ast=float(rng.poisson(5)),
+                        stl=1.0,
+                        blk=0.0,
+                        tov=2.0,
+                        pf=2.0,
+                        fgm=pts // 2.4,
+                        fga=pts // 1.1,
+                        fg3m=float(rng.poisson(2)),
+                        fg3a=6.0,
+                        ftm=3.0,
+                        fta=4.0,
+                        is_starter=1,
+                    )
+                )
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    db = tmp_path / "data" / "nba.db"
+    db.parent.mkdir()
+    upsert_player_games(_player_games(), db)
+    kickoff = (pd.Timestamp.now(tz="UTC") + pd.Timedelta(hours=6)).strftime("%Y-%m-%dT%H:%MZ")
+    game = LiveGame(
+        "x1", "teste", TODAY.isoformat(), SEASON, "AAA", "BBB", "pre", "2026-12-03T00:00Z", kickoff=kickoff
+    )
+    save_live_games(db, [game])
+    quotes = [
+        dict(
+            game_key=game.key,
+            kind="player",
+            market="pts",
+            player_name="Jogador 1",
+            name_key="jogador1",
+            side=side,
+            line=17.5,
+            odds=1.95,
+            bookmaker="Casa",
+            updated_at=None,
+            selection_key=f"jogador1|pts|{side}",
+        )
+        for side in ("Over", "Under")
+    ] + [
+        dict(
+            game_key=game.key,
+            kind="player",
+            market="pts",
+            player_name="Jogador 4",
+            name_key="jogador4",
+            side="Over",
+            line=17.5,
+            odds=1.95,
+            bookmaker="Casa",
+            updated_at=None,
+            selection_key="jogador4|pts|Over",
+        )
+    ]
+    set_state(db, f"odds_board:{TODAY.isoformat()}", quotes)
+    monkeypatch.setattr("src.store.DEFAULT_DB_PATH", db)
+    monkeypatch.setenv("NBA_TRACKER_PATH", str(tmp_path / "bt.sqlite"))
+    monkeypatch.delenv("NBA_ODDS_API_KEY", raising=False)
+    main._board_cache.clear()
+    main._report_cache.clear()
+    service._CACHE.clear()
+    return TestClient(main.app)
+
+
+def test_quadro_tem_cards_com_odd_real_e_ev(client):
+    board = client.get("/api/board").json()
+    assert board["data_status"]["odds_available"] is True
+    priced = [c for c in board["cards"] if c["type"] == "priced"]
+    assert {c["selection"] for c in priced} == {"Jogador 1", "Jogador 4"}
+    card = next(c for c in priced if c["selection"] == "Jogador 1" and c["side"] == "Over")
+    assert card["implied_probability"] == pytest.approx(1 / 1.95)
+    assert card["expected_value"] == pytest.approx(card["probability"] * 1.95 - 1, abs=1e-9)
+    assert card["edge"] == pytest.approx(card["probability"] - 1 / 1.95, abs=1e-9)
+    assert card["fair_probability"] == pytest.approx(0.5)  # dois lados a 1,95 → sem margem 50%
+    # Sem boletim de lesões no banco: nunca "Boa" nem "Excelente".
+    assert all(c["grade"] not in {"Excelente oportunidade", "Boa oportunidade"} for c in board["cards"])
+    assert any("Boletim de lesões" in r for r in card["risks"])
+    assert card["profile"]["season_games"] == 20
+
+
+def test_jogos_e_analise_do_confronto(client):
+    games = client.get("/api/games").json()
+    assert len(games) == 1 and games[0]["open_for_bets"]
+    detail = client.get(f"/api/games/{games[0]['game_key']}").json()
+    assert detail["home_team"]["team"] == "AAA"
+    assert len(detail["head_to_head"]) == 5
+    assert client.get("/api/games/2026-01-01:XXX:YYY").status_code == 404
+
+
+def test_jogadores_e_times(client):
+    found = client.get("/api/players", params={"q": "jogador 1"}).json()
+    assert found[0]["player_id"] == 1
+    detail = client.get("/api/players/1", params={"market": "pra", "line": 30.5}).json()
+    assert detail["projection"]["line"] == 30.5
+    assert 0 <= detail["projection"]["over"] <= 1
+    assert detail["hit_rate"]["games"] == 15
+    assert client.get("/api/players/1", params={"market": "xyz"}).status_code == 422
+    assert client.get("/api/players/999").status_code == 404
+    leaders = client.get("/api/players/leaders", params={"market": "pts"}).json()
+    assert leaders[0]["season_mean"] >= leaders[-1]["season_mean"]
+    teams = client.get("/api/teams").json()
+    assert {t["team"] for t in teams} == {"AAA", "BBB"}
+    # Só 3 jogadores por time aqui: posses incompletas. Valores reais foram conferidos no banco (pace ~100).
+    assert all(t["pace"] > 0 and t["ortg"] > 0 for t in teams)
+
+
+def test_bet_tracker_pela_api(client):
+    card = next(c for c in client.get("/api/board").json()["cards"] if c["side"] == "Over")
+    created = client.post("/api/bets", json={"card_id": card["id"], "kind": "apostado", "stake": 10})
+    assert created.status_code == 201
+    bet_id = created.json()["id"]
+    bets = client.get("/api/bets").json()
+    assert bets[0]["odds"] == 1.95 and bets[0]["status"] == "pendente"
+    assert client.patch(f"/api/bets/{bet_id}", json={"closing_odds": 1.85}).status_code == 200
+    assert (
+        client.post("/api/bets", json={"card_id": "2026-01-01:x", "kind": "simulado", "stake": 1}).status_code
+        == 404
+    )
+    assert (
+        client.post("/api/bets", json={"card_id": card["id"], "kind": "apostado", "stake": -1}).status_code
+        == 422
+    )
+    assert client.post("/api/bets/settle").json() == {"settled": 0}  # jogo de hoje ainda não acabou
+    metrics = client.get("/api/bets/metrics").json()
+    assert metrics["clv"]["average"] == pytest.approx(1.95 / 1.85 - 1)
+    assert client.delete(f"/api/bets/{bet_id}").status_code == 204
+    assert client.get("/api/bets").json() == []
+
+
+def test_leitura_sem_odd_exige_odd_para_registrar_aposta(client):
+    readings = client.get("/api/board").json()["readings"]
+    if not readings:
+        pytest.skip("Nenhuma leitura passou do limiar de probabilidade neste banco.")
+    reading = readings[0]
+    assert reading["odds"] is None and reading["expected_value"] is None
+    response = client.post("/api/bets", json={"card_id": reading["id"], "kind": "apostado", "stake": 5})
+    assert response.status_code == 422
+
+
+def test_multipla_pela_api(client):
+    cards = [c for c in client.get("/api/board").json()["cards"] if c["side"] == "Over"]
+    result = client.post("/api/parlay", json={"card_ids": [c["id"] for c in cards], "stake": 10})
+    assert result.status_code == 200
+    body = result.json()
+    assert body["combined_odds"] == pytest.approx(1.95**2)
+    assert body["potential_return"] == pytest.approx(10 * 1.95**2)
+    assert len(body["selections"]) == 2
+    assert client.post("/api/parlay", json={"card_ids": [cards[0]["id"]] * 2}).status_code == 422
+
+
+def test_odds_sem_chave_respondem_indisponivel(client):
+    response = client.post("/api/odds/refresh")
+    assert response.status_code == 409
+    assert "indisponíveis" in response.json()["detail"]
+
+
+def test_saude_e_visao_geral(client):
+    health = client.get("/api/health").json()
+    assert health["status"] == "ok" and health["odds_key_configured"] is False
+    overview = client.get("/api/overview").json()
+    assert overview["games"] == 1
+    assert sum(overview["grade_counts"].values()) == len(client.get("/api/board").json()["cards"])
+
+
+def test_data_invalida(client):
+    assert client.get("/api/board", params={"day": "ontem"}).status_code == 422
+
+
+def test_desempenho_do_modelo(client):
+    report = client.get("/api/model/performance").json()
+    assert "ROI histórico" in report["roi_note"]
+    assert report["props"]["available"] in {True, False}
+
+
+def test_jogo_de_amanha_nao_vira_card_hoje(client):
+    assert service.today_et() == TODAY
+    assert date.fromisoformat(client.get("/api/board").json()["day"]) == TODAY

@@ -1,0 +1,512 @@
+"""API do NBA Analytics Lab: expõe os modelos e a lógica de apostas de `src/` ao frontend.
+
+Executar: `python -m uvicorn api.main:app --reload` (porta 8000).
+Nenhuma regra estatística mora aqui: as rotas só chamam `src/betting` e `src/`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import threading
+import time
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+
+from src import store
+from src.app_paths import data_path
+from src.betting import service, tracker
+from src.betting.backtest import calibration_report, probability_backtest
+from src.betting.grading import GRADE_RANK, GRADES
+from src.betting.markets import PROP_MARKETS, player_market_prior, player_profile, side_probabilities
+from src.betting.odds import expected_value
+from src.betting.odds_feed import fetch_game_odds, fetch_prop_odds
+from src.betting.parlay import Leg, analyze_parlay
+from src.betting.team_ratings import team_summary
+from src.live_providers import FeedClient, ProviderError
+from src.live_store import set_state
+from src.logging_setup import configure_logging
+from src.provider_settings import load_api_keys
+
+from .schemas import BetIn, BetPatch, ParlayIn, ParlayOut
+
+configure_logging()
+app = FastAPI(
+    title="NBA Analytics Lab API",
+    version="1.0.0",
+    description="Projeções, probabilidades calibradas, EV e acompanhamento de palpites. "
+    "Probabilidades experimentais; não é recomendação de aposta.",
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.environ.get("NBA_WEB_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(","),
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+BOARD_TTL_SECONDS = 120
+_board_lock = threading.Lock()
+_board_cache: dict[str, tuple[float, dict]] = {}
+_report_cache: dict[tuple, Any] = {}
+
+
+def db_path() -> Path:
+    return Path(store.DEFAULT_DB_PATH)
+
+
+def tracker_path() -> Path:
+    return Path(os.environ.get("NBA_TRACKER_PATH") or data_path("bet_tracker.sqlite"))
+
+
+def clean(value: Any) -> Any:
+    """JSON seguro: NaN/inf viram null, tipos do NumPy/pandas viram nativos."""
+    if isinstance(value, dict):
+        return {str(k): clean(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [clean(v) for v in value]
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.isoformat()
+    return value
+
+
+def _parse_day(day: str | None) -> date | None:
+    if day is None:
+        return None
+    try:
+        return date.fromisoformat(day)
+    except ValueError as error:
+        raise HTTPException(422, "Data inválida; use AAAA-MM-DD.") from error
+
+
+def get_board(day: date | None = None, refresh: bool = False) -> dict:
+    key = (day or service.today_et()).isoformat()
+    with _board_lock:
+        cached = _board_cache.get(key)
+        if cached and not refresh and time.monotonic() - cached[0] < BOARD_TTL_SECONDS:
+            return cached[1]
+        board = clean(service.build_board(db_path(), tracker_path(), day))
+        _board_cache[key] = (time.monotonic(), board)
+        return board
+
+
+def _find_card(card_id: str) -> dict:
+    day = date.fromisoformat(card_id.split(":", 1)[0])
+    board = get_board(day)
+    for card in board["cards"] + board["readings"]:
+        if card["id"] == card_id:
+            return card
+    raise HTTPException(404, "Palpite não encontrado no quadro atual (linha mudou ou jogo começou).")
+
+
+# ---------------------------------------------------------------- saúde e visão geral
+@app.get("/api/health")
+def health() -> dict:
+    board = get_board()
+    keys = load_api_keys()
+    return {
+        "status": "ok",
+        "day": board["day"],
+        "generated_at": board["generated_at"],
+        "data": board["data_status"],
+        "odds_key_configured": bool(keys.odds),
+        "tracker_path": str(tracker_path()),
+    }
+
+
+@app.get("/api/board")
+def board(day: str | None = None, refresh: bool = False) -> dict:
+    return get_board(_parse_day(day), refresh)
+
+
+@app.get("/api/overview")
+def overview() -> dict:
+    data = get_board()
+    counts = {grade: 0 for grade in GRADES}
+    for card in data["cards"]:
+        counts[card["grade"]] += 1
+    top = [c for c in data["cards"] if GRADE_RANK[c["grade"]] <= GRADE_RANK["Oportunidade moderada"]][:3]
+    bets = tracker.list_bets(tracker_path())
+    return {
+        "day": data["day"],
+        "games": len(data["games"]),
+        "open_games": sum(g["open_for_bets"] for g in data["games"]),
+        "grade_counts": counts,
+        "top_opportunities": top,
+        "readings": len(data["readings"]),
+        "line_alerts": len(data["line_alerts"]),
+        "data": data["data_status"],
+        "tracker": clean(tracker.metrics(bets)["by_kind"]) if not bets.empty else {},
+    }
+
+
+# ---------------------------------------------------------------- jogos e times
+@app.get("/api/games")
+def games(day: str | None = None) -> list[dict]:
+    return get_board(_parse_day(day))["games"]
+
+
+@app.get("/api/games/{game_key}")
+def game(game_key: str) -> dict:
+    data = get_board(_parse_day(game_key.split(":", 1)[0]))
+    row = next((g for g in data["games"] if g["game_key"] == game_key), None)
+    if row is None:
+        raise HTTPException(404, "Jogo não encontrado.")
+    return {
+        **row,
+        "cards": [c for c in data["cards"] if c["game_key"] == game_key],
+        "readings": [c for c in data["readings"] if c["game_key"] == game_key],
+    }
+
+
+@app.get("/api/teams")
+def teams() -> list[dict]:
+    table = service.load_context(db_path())["team_table"]
+    if table.empty:
+        return []
+    return clean(team_summary(table).to_dict("records"))
+
+
+# ---------------------------------------------------------------- jogadores
+def _history() -> pd.DataFrame:
+    return service.load_context(db_path())["history"]
+
+
+@app.get("/api/players")
+def players(q: str = "", limit: int = Query(25, ge=1, le=200)) -> list[dict]:
+    history = _history()
+    if history.empty:
+        return []
+    season = history["season"].max()
+    current = history.loc[history["season"].eq(season)]
+    latest = current.groupby("player_id").tail(1)
+    if q:
+        latest = latest.loc[latest["player_name"].str.contains(q, case=False, regex=False)]
+    counts = current.groupby("player_id").size()
+    rows = [
+        {
+            "player_id": int(r.player_id),
+            "player_name": r.player_name,
+            "team": r.team,
+            "games": int(counts[r.player_id]),
+        }
+        for r in latest.itertuples(index=False)
+    ]
+    return sorted(rows, key=lambda r: -r["games"])[:limit]
+
+
+@app.get("/api/players/leaders")
+def leaders(
+    market: str = "pts", min_games: int = Query(5, ge=1), limit: int = Query(50, ge=1, le=300)
+) -> list[dict]:
+    if market not in PROP_MARKETS:
+        raise HTTPException(422, f"Mercado desconhecido: {market}")
+    history = _history()
+    if history.empty:
+        return []
+    season = history["season"].max()
+    current = history.loc[history["season"].eq(season)]
+    rows = []
+    for pid, group in current.groupby("player_id"):
+        if len(group) < min_games:
+            continue
+        values = group[market].astype(float)
+        mean = float(values.mean())
+        std = float(values.std(ddof=1)) if len(values) > 1 else 0.0
+        rows.append(
+            {
+                "player_id": int(pid),
+                "player_name": group["player_name"].iloc[-1],
+                "team": group["team"].iloc[-1],
+                "games": int(len(group)),
+                "season_mean": mean,
+                "last5": float(values.tail(5).mean()),
+                "last10": float(values.tail(10).mean()),
+                "std": std,
+                "consistency": float(np.clip(1 - std / mean, 0, 1)) if mean else None,
+                "minutes": float(group["minutes"].mean()),
+                "usage": float(group["usage_pct"].mean()) if group["usage_pct"].notna().any() else None,
+            }
+        )
+    return clean(sorted(rows, key=lambda r: -r["season_mean"])[:limit])
+
+
+@app.get("/api/players/{player_id}")
+def player(player_id: int, market: str = "pts", line: float | None = None) -> dict:
+    if market not in PROP_MARKETS:
+        raise HTTPException(422, f"Mercado desconhecido: {market}")
+    rows = service.load_context(db_path())["by_player"].get(player_id)
+    if rows is None:
+        raise HTTPException(404, "Jogador sem histórico.")
+    day = service.today_et()
+    profile = player_profile(rows, market)
+    prior = player_market_prior(rows, market, rows["season"].iloc[-1], pd.Timestamp(day))
+    projection = None
+    if prior is not None:
+        reference = line if line is not None else math.floor(prior["reference_mean"]) + 0.5
+        probs = side_probabilities(prior["mean"], prior["shape"], reference)
+        calibration = get_board()["data_status"].get("prop_calibration")
+        from src.betting.backtest import calibrate_over
+
+        over = calibrate_over(probs["over"], calibration)
+        projection = {
+            "mean": prior["mean"],
+            "minutes": prior["minutes"],
+            "line": reference,
+            "line_source": "Informada" if line is not None else "Referência estatística da plataforma",
+            "over": over,
+            "under": max(0.0, 1 - over - probs["push"]),
+            "raw_over": probs["over"],
+            "low": probs["low"],
+            "high": probs["high"],
+        }
+    reference_line = projection["line"] if projection else line
+    hit_rate = None
+    if reference_line is not None and profile["recent"]:
+        values = [g["value"] for g in profile["recent"]]
+        hit_rate = {
+            "line": reference_line,
+            "over": sum(v > reference_line for v in values),
+            "games": len(values),
+        }
+    return clean(
+        {
+            "player_id": player_id,
+            "player_name": rows["player_name"].iloc[-1],
+            "team": rows["team"].iloc[-1],
+            "market": market,
+            "market_label": PROP_MARKETS[market].label,
+            "markets": {k: m.label for k, m in PROP_MARKETS.items()},
+            "profile": profile,
+            "projection": projection,
+            "hit_rate": hit_rate,
+        }
+    )
+
+
+# ---------------------------------------------------------------- oportunidades e múltiplas
+@app.get("/api/opportunities")
+def opportunities(min_grade: str = "Oportunidade moderada", market: str | None = None) -> dict:
+    if min_grade not in GRADE_RANK:
+        raise HTTPException(422, f"Classificação desconhecida: {min_grade}")
+    data = get_board()
+    cards = [c for c in data["cards"] if GRADE_RANK[c["grade"]] <= GRADE_RANK[min_grade]]
+    if market:
+        cards = [c for c in cards if c["market"] == market]
+    return {
+        "cards": cards,
+        "avoid": [c for c in data["cards"] if c["grade"] == "Evitar aposta"][:20],
+        "readings": data["readings"],
+        "data": data["data_status"],
+    }
+
+
+@app.post("/api/parlay", response_model=ParlayOut)
+def parlay(body: ParlayIn) -> dict:
+    if len(body.card_ids) > body.max_legs:
+        raise HTTPException(422, f"Máximo de {body.max_legs} seleções.")
+    if len(set(body.card_ids)) != len(body.card_ids):
+        raise HTTPException(422, "Seleção repetida.")
+    cards = [_find_card(card_id) for card_id in body.card_ids]
+    legs = [
+        Leg(
+            id=c["id"],
+            game_key=c["game_key"],
+            probability=c["probability"],
+            odds=c["odds"],
+            kind=c["bet_type"],
+            market=c["market"],
+            side=c["side"],
+            player_id=c.get("player_id"),
+            team=c.get("team"),
+            label=" ".join(
+                str(x) for x in (c["selection"], c["market_label"], c["side"], c["line"]) if x is not None
+            ),
+        )
+        for c in cards
+    ]
+    context = service.load_context(db_path())
+    try:
+        result = analyze_parlay(legs, context["history"], context["team_table"], stake=body.stake)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return clean({**result, "selections": cards})
+
+
+# ---------------------------------------------------------------- bet tracker
+@app.get("/api/bets")
+def bets(kind: str | None = None) -> list[dict]:
+    if kind is not None and kind not in tracker.KINDS:
+        raise HTTPException(422, "Tipo inválido.")
+    return clean(tracker.list_bets(tracker_path(), kind).to_dict("records"))
+
+
+@app.post("/api/bets", status_code=201)
+def add_bet(body: BetIn) -> dict:
+    card = _find_card(body.card_id)
+    odds = body.odds or card["odds"]
+    if body.kind == "apostado" and odds is None:
+        raise HTTPException(422, "Informe a odd obtida: este palpite não tem odd real consultada.")
+    ev = expected_value(card["probability"], odds, card.get("push_probability") or 0.0) if odds else None
+    try:
+        bet_id = tracker.add_bet(
+            tracker_path(),
+            {
+                "game_date": card["game_key"].split(":", 1)[0],
+                "game_key": card["game_key"],
+                "matchup": card["matchup"],
+                "kind": body.kind,
+                "bet_type": card["bet_type"],
+                "market": card["market"],
+                "side": card["side"],
+                "line": card["line"],
+                "selection": card["selection"],
+                "player_id": card.get("player_id"),
+                "team": card.get("team"),
+                "odds": odds,
+                "bookmaker": body.bookmaker or card.get("bookmaker"),
+                "probability": card["probability"],
+                "expected_value": ev,
+                "grade": card["grade"],
+                "stake": body.stake,
+            },
+        )
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"id": bet_id}
+
+
+@app.patch("/api/bets/{bet_id}")
+def patch_bet(bet_id: int, body: BetPatch) -> dict:
+    try:
+        tracker.update_bet(tracker_path(), bet_id, closing_odds=body.closing_odds, kind=body.kind)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    return {"id": bet_id}
+
+
+@app.delete("/api/bets/{bet_id}", status_code=204)
+def delete_bet(bet_id: int) -> None:
+    tracker.delete_bet(tracker_path(), bet_id)
+
+
+@app.post("/api/bets/settle")
+def settle() -> dict:
+    context = service.load_context(db_path())
+    changed = tracker.settle_bets(
+        tracker_path(), context["history"], context["team_table"], service.today_et().isoformat()
+    )
+    return {"settled": changed}
+
+
+@app.get("/api/bets/metrics")
+def bet_metrics(kind: str | None = None) -> dict:
+    return clean(tracker.metrics(tracker.list_bets(tracker_path(), kind)))
+
+
+# ---------------------------------------------------------------- desempenho dos modelos
+@app.get("/api/model/performance")
+def model_performance() -> dict:
+    path = db_path()
+    version = path.stat().st_mtime_ns if path.exists() else 0
+    key = ("performance", str(path), version)
+    if key not in _report_cache:
+        _report_cache.clear()
+        history = _history()
+        before = (
+            history.loc[history["game_date"].lt(pd.Timestamp(service.today_et()))]
+            if not history.empty
+            else history
+        )
+        props = calibration_report(probability_backtest(before, days=14))
+        team = _team_metrics()
+        _report_cache[key] = clean(
+            {
+                "props": props,
+                "prop_calibration": get_board()["data_status"].get("prop_calibration"),
+                "team": team,
+                "player_training": _latest_player_training(path),
+                "roi_note": "ROI histórico exige odds históricas, que o projeto não tem. "
+                "O ROI real é medido no Bet Tracker, a partir dos palpites registrados.",
+            }
+        )
+    return _report_cache[key]
+
+
+def _team_metrics() -> dict | None:
+    from src.data import load_real_games
+    from src.model import train_models
+
+    try:
+        games = load_real_games(db_path())
+        games = games.loc[pd.to_datetime(games["game_date"]).dt.date < service.today_et()]
+        metrics = train_models(games).metrics
+    except (ValueError, KeyError):
+        return None
+    return {
+        k: metrics[k]
+        for k in ("accuracy", "log_loss", "brier_score", "margin_mae", "margin_sigma", "total_sigma")
+        if k in metrics
+    } | {"games": int(len(games))}
+
+
+def _latest_player_training(path: Path) -> dict | None:
+    import sqlite3
+    from contextlib import closing
+
+    if not path.exists():
+        return None
+    with closing(sqlite3.connect(path)) as connection:
+        row = (
+            connection.execute(
+                "SELECT trained_at, n_games, metrics FROM model_training_log "
+                "WHERE model_type='player' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name='model_training_log'").fetchone()
+            else None
+        )
+    if row is None:
+        return None
+    return {"trained_at": row[0], "rows": row[1], "metrics": json.loads(row[2])}
+
+
+# ---------------------------------------------------------------- odds
+@app.post("/api/odds/refresh")
+def refresh_odds() -> dict:
+    """Consulta odds reais (gasta créditos da The Odds API) e recalcula o quadro."""
+    keys = load_api_keys()
+    if not keys.odds:
+        raise HTTPException(
+            409, "Chave da The Odds API não configurada (NBA_ODDS_API_KEY). Odds indisponíveis."
+        )
+    client = FeedClient(db_path(), keys)
+    day = service.today_et()
+    data = get_board(day)
+    quotes: list[dict] = []
+    errors: list[str] = []
+    try:
+        quotes.extend(q for q in fetch_game_odds(client) if q["game_key"].startswith(day.isoformat()))
+    except ProviderError as error:
+        errors.append(str(error))
+    for game_row in data["games"]:
+        if not game_row["open_for_bets"]:
+            continue
+        try:
+            quotes.extend(fetch_prop_odds(client, game_row["game_key"]))
+        except ProviderError as error:
+            errors.append(f"{game_row['away']} @ {game_row['home']}: {error}")
+    if quotes:
+        set_state(db_path(), f"odds_board:{day.isoformat()}", quotes)
+        tracker.save_odds_snapshot(tracker_path(), quotes)
+    get_board(day, refresh=True)
+    return {"quotes": len(quotes), "errors": errors}
