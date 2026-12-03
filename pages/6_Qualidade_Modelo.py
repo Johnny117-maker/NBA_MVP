@@ -77,6 +77,13 @@ def _render_player_metrics(latest: pd.Series) -> None:
                 "value": f"{metrics['pts_baseline_mae']:.1f}",
             }
         )
+    if "pts_recent_avg_mae" in metrics:
+        items.append(
+            {
+                "label": "MAE média dos últimos 10 jogos",
+                "value": f"{metrics['pts_recent_avg_mae']:.1f}",
+            }
+        )
     if "pts_interval_coverage" in metrics:
         items.append(
             {

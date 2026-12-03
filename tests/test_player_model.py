@@ -162,6 +162,8 @@ def test_walk_forward_evaluate_returns_one_result_per_fold_with_growing_train_si
         assert result["aggregate"][stat] == result["aggregate"][stat]  # não é NaN
     assert result["aggregate"]["n_folds"] == 4
     assert result["aggregate"]["pts_baseline_mae"] >= 0
+    naive = [fold["pts_recent_avg_mae"] for fold in result["folds"]]
+    assert result["aggregate"]["pts_recent_avg_mae"] == pytest.approx(sum(naive) / len(naive))
     assert result["aggregate"]["pts_chain_mae"] >= 0
     assert not result["predictions"].empty
     assert {"game_date", "player_name", "predicted_pts", "actual_pts", "pts_absolute_error"} <= set(

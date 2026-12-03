@@ -99,6 +99,11 @@ def _fold_metrics(
     fold_metrics["pts_baseline_mae"] = float(
         mean_absolute_error(test_fold_valid["pts"], baseline_points)
     )
+    # Baseline ingênuo de verdade: não usa os minutos previstos pelo modelo.
+    if "pts_avg10" in test_fold_valid.columns:
+        fold_metrics["pts_recent_avg_mae"] = float(
+            mean_absolute_error(test_fold_valid["pts"], test_fold_valid["pts_avg10"].fillna(0.0))
+        )
     prepared_fold = _prepare(test_fold_valid)
     for stat in ("pts", *SIMPLE_RATE_STATS):
         seasonal_reference = (
@@ -127,6 +132,10 @@ def _aggregate_folds(fold_results: list[dict], stats_to_evaluate: list[str]) -> 
     aggregate["pts_baseline_mae"] = float(
         np.mean([fold["pts_baseline_mae"] for fold in fold_results])
     )
+    if all("pts_recent_avg_mae" in fold for fold in fold_results):
+        aggregate["pts_recent_avg_mae"] = float(
+            np.mean([fold["pts_recent_avg_mae"] for fold in fold_results])
+        )
     for stat in ("pts", *SIMPLE_RATE_STATS):
         aggregate[f"{stat}_season_baseline_mae"] = float(
             np.mean([fold[f"{stat}_season_baseline_mae"] for fold in fold_results])
@@ -195,30 +204,6 @@ def walk_forward_evaluate(
 
     if not fold_results:
         raise ValueError("Não foi possível formar nenhum fold de validação walk-forward.")
-
-    aggregate = {
-        f"{stat}_mae": float(np.mean([fold[f"{stat}_mae"] for fold in fold_results]))
-        for stat in stats_to_evaluate
-    }
-    aggregate["pts_chain_mae"] = float(
-        np.mean([fold["pts_chain_mae"] for fold in fold_results])
-    )
-    aggregate["pts_baseline_mae"] = float(
-        np.mean([fold["pts_baseline_mae"] for fold in fold_results])
-    )
-    for stat in ("pts", *SIMPLE_RATE_STATS):
-        aggregate[f"{stat}_season_baseline_mae"] = float(
-            np.mean([fold[f"{stat}_season_baseline_mae"] for fold in fold_results])
-        )
-    for stat in ("pts", *SIMPLE_RATE_STATS):
-        aggregate[f"{stat}_interval_coverage"] = float(
-            np.mean([fold[f"{stat}_interval_coverage"] for fold in fold_results])
-        )
-    for stat in stats_to_evaluate:
-        aggregate[f"{stat}_bias"] = float(
-            np.mean([fold[f"{stat}_bias"] for fold in fold_results])
-        )
-    aggregate["n_folds"] = len(fold_results)
 
     aggregate = _aggregate_folds(fold_results, stats_to_evaluate)
 
