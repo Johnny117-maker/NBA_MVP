@@ -214,7 +214,8 @@ def _player_card(
     odds = quote["odds"] if quote else None
     ev = expected_value(p, odds, probs["push"]) if odds else None
     edge_value = edge(p, odds) if odds else None
-    assessment = grading.assess(p, ev, edge_value, ctx)
+    market_p = ((quote or {}).get("fair_probability") or implied_probability(odds)) if odds else None
+    assessment = grading.assess(p, ev, edge_value, ctx, market_p, grading.PROP_VALIDATED_RANGE)
     label = PROP_MARKETS[market].label
     return {
         "id": f"{game.key}|player|{player['player_id']}|{market}|{side}|{line}",
@@ -267,7 +268,8 @@ def _game_card(
     p = game_side_probability(projection, quote, game.home)
     odds = quote["odds"]
     ev, edge_value = expected_value(p, odds), edge(p, odds)
-    assessment = grading.assess(p, ev, edge_value, ctx)
+    market_p = quote.get("fair_probability") or implied_probability(odds)
+    assessment = grading.assess(p, ev, edge_value, ctx, market_p)
     labels = {"moneyline": "Vencedor (moneyline)", "spread": "Handicap (spread)", "total": "Total de pontos"}
     selection = quote["team"] if quote["market"] != "total" else f"{game.away} @ {game.home}"
     return {

@@ -4,6 +4,9 @@ Princípios:
 - A classificação parte do valor (EV e edge), nunca da probabilidade isolada.
 - Sem odd real não há EV: o teto é "Sem vantagem estatística".
 - Edge grande demais é tratado como suspeito (quase sempre dado ou modelo errado).
+- Divergência grande do mercado (prob. sem margem) não vira oportunidade: o modelo só vê o
+  box score, a casa vê escalação e minutos. Com Brier calibrado mal abaixo de uma constante,
+  discordar do mercado em mais de alguns p.p. indica falta de informação, não valor.
 - Confiança estatística mede a solidez da estimativa (amostra, variância, dados), não a chance de acerto.
 """
 
@@ -20,6 +23,10 @@ GRADES = (EXCELLENT, GOOD, MODERATE, NO_EDGE, AVOID)
 GRADE_RANK = {grade: index for index, grade in enumerate(GRADES)}
 
 SUSPICIOUS_EDGE = 0.15
+MAX_MARKET_DIVERGENCE = 0.08
+# Faixa de probabilidade do mercado em que o modelo de props foi validado: o backtest usa linhas
+# perto da média do jogador (chance real ~40–57%). Linhas de cauda (odd ~2,5+) nunca foram testadas.
+PROP_VALIDATED_RANGE = (0.35, 0.65)
 # Rótulos de `injuries.STATUS`. "Provável" (probable) também não é confirmação.
 UNCONFIRMED_STATUSES = {"Questionável", "Improvável", "Dia a dia", "Provável", "Não classificado"}
 OUT_STATUSES = {"Fora", "Suspenso", "Reserva por lesão"}
@@ -80,6 +87,8 @@ def assess(
     expected_value: float | None,
     edge_value: float | None,
     ctx: Context,
+    market_probability: float | None = None,
+    validated_range: tuple[float, float] | None = None,
 ) -> Assessment:
     risks = _risks(ctx)
     confidence = statistical_confidence(ctx)
@@ -100,6 +109,23 @@ def assess(
         )
 
     reasons.append(f"EV {expected_value:+.1%} e edge {edge_value * 100:+.1f} p.p.")
+    if (
+        validated_range is not None
+        and market_probability is not None
+        and not validated_range[0] <= market_probability <= validated_range[1]
+    ):
+        risks.append(
+            f"Linha de cauda (mercado {market_probability:.0%}): fora da faixa em que o modelo foi "
+            "validado, o EV calculado não é confiável"
+        )
+        return Assessment(NO_EDGE, confidence, risks, reasons)
+    if market_probability is not None and probability - market_probability > MAX_MARKET_DIVERGENCE:
+        gap = (probability - market_probability) * 100
+        risks.append(
+            f"Modelo {gap:.0f} p.p. acima do mercado sem margem: provável informação que o modelo "
+            "não tem (minutos, escalação) ou linha alternativa"
+        )
+        return Assessment(NO_EDGE, confidence, risks, reasons)
     if edge_value > SUSPICIOUS_EDGE:
         risks.append("Edge acima de 15 p.p.: provável erro de dado ou de modelo, conferir")
         return Assessment(MODERATE, confidence, risks, reasons)

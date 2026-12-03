@@ -89,6 +89,26 @@ def test_edge_suspeito_e_rebaixado():
     assert any("15 p.p." in r for r in result.risks)
 
 
+def test_divergencia_grande_do_mercado_nao_e_oportunidade():
+    # Caso real: linha de cauda a 3,15 (mercado sem margem ~30%), modelo em 45%: EV +43%.
+    p, odds = 0.454, 3.15
+    result = grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx(), market_probability=0.298)
+    assert result.grade == grading.NO_EDGE
+    assert any("acima do mercado" in r for r in result.risks)
+    # Divergência pequena continua podendo ser oportunidade.
+    p, odds = 0.60, 1.95
+    near = grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx(), market_probability=0.53)
+    assert near.grade == grading.EXCELLENT
+
+
+def test_linha_de_cauda_fora_da_faixa_validada():
+    p, odds = 0.40, 3.05  # mercado ~31%: divergência < 8 p.p., mas faixa nunca validada
+    kwargs = dict(market_probability=0.31, validated_range=grading.PROP_VALIDATED_RANGE)
+    result = grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx(), **kwargs)
+    assert result.grade == grading.NO_EDGE
+    assert any("cauda" in r for r in result.risks)
+
+
 def test_jogador_fora_e_evitar_mesmo_com_valor():
     p, odds = 0.6, 2.0
     assert (

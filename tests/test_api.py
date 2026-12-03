@@ -104,6 +104,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr("src.store.DEFAULT_DB_PATH", db)
     monkeypatch.setenv("NBA_TRACKER_PATH", str(tmp_path / "bt.sqlite"))
     monkeypatch.delenv("NBA_ODDS_API_KEY", raising=False)
+    # Nunca ler o secrets.toml real: com chave nele, o teste consultaria a The Odds API.
+    monkeypatch.setattr("src.provider_settings.secrets_path", lambda: tmp_path / "sem-secrets.toml")
     main._board_cache.clear()
     main._report_cache.clear()
     service._CACHE.clear()
