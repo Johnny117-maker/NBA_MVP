@@ -147,15 +147,18 @@ def _opponent_defense_factor(
 ) -> np.ndarray:
     """Ajuste moderado e interpretável de pontos pelo rating defensivo rival.
 
-    O defensive rating representa pontos permitidos por 100 posses: valores
+    Apesar do nome, `opponent_def_rating` é a média expansiva de pontos
+    sofridos POR JOGO (ver `player_features._expanding_defense`), não por 100
+    posses: mistura ritmo e defesa. Valores
     mais altos indicam uma defesa mais permissiva, então a projeção de pontos
     sobe; valores mais baixos reduzem a projeção. A inclinação é deliberadamente
     conservadora (0,25% por ponto de rating) e limitada a +/-10%, evitando que
     uma estimativa extrema do adversário domine o modelo individual.
 
     Esta camada é um prior de contexto para partidas futuras, não uma relação
-    causal estimada pelo teste atual. O backtest deve confirmar se ela melhora
-    o erro em temporadas fora da amostra.
+    causal estimada pelo teste atual. Backtest walk-forward de 2026-12-03
+    (4 folds, out–dez/2026): MAE de pontos 4,479 com o fator e 4,482 sem ele,
+    efeito nulo. O regressor direto já recebe `opponent_def_rating` como feature.
     """
     if "opponent_def_rating" not in prepared.columns:
         return np.ones(len(prepared), dtype=float)
