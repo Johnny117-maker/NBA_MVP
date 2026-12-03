@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from ..app_paths import data_path
@@ -192,7 +193,8 @@ def _migrate_player_predictions(connection: sqlite3.Connection) -> None:
 def init_db(path: Path = DEFAULT_DB_PATH) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path) as connection:
+    # `with connection` só faz commit; sem `closing` o arquivo fica aberto até o gc (trava no Windows).
+    with closing(sqlite3.connect(path)) as connection, connection:
         connection.executescript(
             _GAMES_SCHEMA
             + _PLAYER_GAME_STATS_SCHEMA
