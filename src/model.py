@@ -200,6 +200,8 @@ def train_models(games: pd.DataFrame) -> ModelBundle:
         "away_points_mae": float(mean_absolute_error(actual_away, predicted_away)),
         "margin_mae": float(mean_absolute_error(actual_home - actual_away, test_margin)),
         "margin_sigma": float(evaluation_win.sigma),
+        # Desvio do total no holdout: base das probabilidades de over/under do jogo.
+        "total_sigma": float(np.std((actual_home + actual_away) - test_total)),
     }
 
     return ModelBundle(

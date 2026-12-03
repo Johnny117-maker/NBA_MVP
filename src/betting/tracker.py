@@ -1,0 +1,310 @@
+"""Bet Tracker: registro de palpites, liquidação pelo box score e métricas.
+
+Tipos de registro (nunca misturados nas métricas):
+- "simulado": palpite da plataforma acompanhado com stake fictícia;
+- "nao_apostado": palpite anotado sem aposta (mede acerto, lucro hipotético);
+- "apostado": aposta efetivamente feita pelo usuário.
+
+Também guarda as consultas de odds (`odds_snapshots`) para detectar mudança de linha.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+KINDS = ("simulado", "nao_apostado", "apostado")
+STATUSES = ("pendente", "ganha", "perdida", "devolvida", "anulada")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS bets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    game_date TEXT NOT NULL,
+    game_key TEXT NOT NULL,
+    matchup TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('simulado','nao_apostado','apostado')),
+    bet_type TEXT NOT NULL CHECK (bet_type IN ('player','game')),
+    market TEXT NOT NULL,
+    side TEXT NOT NULL,
+    line REAL,
+    selection TEXT NOT NULL,
+    player_id INTEGER,
+    team TEXT,
+    odds REAL,
+    bookmaker TEXT,
+    probability REAL NOT NULL,
+    expected_value REAL,
+    grade TEXT,
+    stake REAL NOT NULL CHECK (stake > 0),
+    status TEXT NOT NULL DEFAULT 'pendente',
+    result_value REAL,
+    profit REAL,
+    closing_odds REAL,
+    settled_at TEXT
+);
+CREATE TABLE IF NOT EXISTS odds_snapshots (
+    captured_at TEXT NOT NULL,
+    game_key TEXT NOT NULL,
+    selection_key TEXT NOT NULL,
+    bookmaker TEXT NOT NULL,
+    line REAL,
+    odds REAL NOT NULL,
+    PRIMARY KEY (captured_at, selection_key, bookmaker)
+);
+"""
+
+
+@contextmanager
+def connect(path: str | Path) -> Iterator[sqlite3.Connection]:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=15)) as connection, connection:
+        connection.row_factory = sqlite3.Row
+        connection.executescript(_SCHEMA)
+        yield connection
+
+
+def now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def add_bet(path: str | Path, bet: dict) -> int:
+    if bet.get("kind") not in KINDS:
+        raise ValueError(f"Tipo de registro inválido: {bet.get('kind')!r}")
+    if bet.get("kind") == "apostado" and not bet.get("odds"):
+        raise ValueError("Uma aposta realizada precisa da odd usada.")
+    fields = (
+        "game_date game_key matchup kind bet_type market side line selection player_id team odds "
+        "bookmaker probability expected_value grade stake"
+    ).split()
+    values = [bet.get(name) for name in fields]
+    with connect(path) as connection:
+        cursor = connection.execute(
+            f"INSERT INTO bets (created_at,{','.join(fields)}) VALUES (?{',?' * len(fields)})",
+            [now_iso(), *values],
+        )
+        return int(cursor.lastrowid or 0)
+
+
+def list_bets(path: str | Path, kind: str | None = None) -> pd.DataFrame:
+    with connect(path) as connection:
+        query = "SELECT * FROM bets" + (" WHERE kind = ?" if kind else "") + " ORDER BY game_date, id"
+        return pd.read_sql_query(query, connection, params=(kind,) if kind else ())
+
+
+def update_bet(
+    path: str | Path, bet_id: int, *, closing_odds: float | None = None, kind: str | None = None
+) -> None:
+    if closing_odds is not None and closing_odds <= 1:
+        raise ValueError("Odd de fechamento inválida.")
+    if kind is not None and kind not in KINDS:
+        raise ValueError(f"Tipo de registro inválido: {kind!r}")
+    with connect(path) as connection:
+        if closing_odds is not None:
+            connection.execute("UPDATE bets SET closing_odds=? WHERE id=?", (closing_odds, bet_id))
+        if kind is not None:
+            connection.execute("UPDATE bets SET kind=? WHERE id=?", (kind, bet_id))
+
+
+def delete_bet(path: str | Path, bet_id: int) -> None:
+    with connect(path) as connection:
+        connection.execute("DELETE FROM bets WHERE id=?", (bet_id,))
+
+
+def _outcome(value: float, line: float | None, side: str) -> str:
+    if line is None:
+        raise ValueError("Mercado de linha sem linha registrada.")
+    if value == line:
+        return "devolvida"
+    won = value > line if side == "Over" else value < line
+    return "ganha" if won else "perdida"
+
+
+def _player_result(bet: sqlite3.Row, history: pd.DataFrame) -> tuple[str, float | None] | None:
+    rows = history.loc[
+        history["player_id"].eq(bet["player_id"])
+        & history["game_date"].dt.date.astype(str).eq(bet["game_date"])
+    ]
+    if rows.empty:
+        return None  # ainda sem box score (ou não jogou: decidido em settle_bets)
+    value = float(rows[bet["market"]].iloc[0])
+    return _outcome(value, bet["line"], bet["side"]), value
+
+
+def _game_result(bet: sqlite3.Row, team_games: pd.DataFrame) -> tuple[str, float] | None:
+    rows = team_games.loc[
+        team_games["team"].eq(bet["team"]) & team_games["game_date"].dt.date.astype(str).eq(bet["game_date"])
+    ]
+    if rows.empty:
+        return None
+    row = rows.iloc[0]
+    margin = float(row["pts"] - row["opp_pts"])
+    if bet["market"] == "moneyline":
+        return ("ganha" if margin > 0 else "perdida"), margin
+    if bet["market"] == "spread":
+        # line = handicap do time (ex.: −4,5): cobre se margem + handicap > 0.
+        covered = margin + float(bet["line"])
+        return ("devolvida" if covered == 0 else "ganha" if covered > 0 else "perdida"), margin
+    value = float(row["pts"] + row["opp_pts"]) if bet["market"] == "total" else float(row["pts"])
+    return _outcome(value, bet["line"], bet["side"]), value
+
+
+def _profit(status: str, stake: float, odds: float | None) -> float | None:
+    if status in {"devolvida", "anulada"}:
+        return 0.0
+    if odds is None:
+        return None  # sem odd não há lucro em dinheiro, só acerto
+    return stake * (odds - 1) if status == "ganha" else -stake
+
+
+def settle_bets(path: str | Path, player_history: pd.DataFrame, team_games: pd.DataFrame, today: str) -> int:
+    """Liquida apostas pendentes de dias já encerrados. Devolve quantas mudaram."""
+    changed = 0
+    with connect(path) as connection:
+        pending = connection.execute(
+            "SELECT * FROM bets WHERE status='pendente' AND game_date < ?", (today,)
+        ).fetchall()
+        for bet in pending:
+            if bet["bet_type"] == "player":
+                result = _player_result(bet, player_history)
+                if result is None:
+                    played_game = team_games.loc[
+                        team_games["team"].eq(bet["team"])
+                        & team_games["game_date"].dt.date.astype(str).eq(bet["game_date"])
+                    ]
+                    if played_game.empty:
+                        continue  # jogo ainda não está no banco
+                    result = ("anulada", None)  # o time jogou e o atleta não entrou
+            else:
+                result = _game_result(bet, team_games)
+                if result is None:
+                    continue
+            status, value = result
+            connection.execute(
+                "UPDATE bets SET status=?, result_value=?, profit=?, settled_at=? WHERE id=?",
+                (status, value, _profit(status, bet["stake"], bet["odds"]), now_iso(), bet["id"]),
+            )
+            changed += 1
+    return changed
+
+
+def _group_metrics(rows: pd.DataFrame) -> dict:
+    settled = rows.loc[rows["status"].isin(["ganha", "perdida"])]
+    priced = rows.loc[rows["profit"].notna() & rows["status"].ne("pendente")]
+    staked = float(priced.loc[priced["status"].ne("anulada"), "stake"].sum())
+    profit = float(priced["profit"].sum())
+    return {
+        "bets": int(len(rows)),
+        "settled": int(len(settled)),
+        "wins": int(settled["status"].eq("ganha").sum()),
+        "win_rate": float(settled["status"].eq("ganha").mean()) if len(settled) else None,
+        "staked": staked,
+        "profit": profit,
+        # Yield = lucro ÷ total apostado; aqui ROI e yield coincidem (base = stakes).
+        "roi": profit / staked if staked else None,
+        "avg_odds": float(rows["odds"].mean()) if rows["odds"].notna().any() else None,
+        "avg_expected_value": float(rows["expected_value"].mean())
+        if rows["expected_value"].notna().any()
+        else None,
+    }
+
+
+def metrics(bets: pd.DataFrame) -> dict:
+    """Métricas por tipo de registro, mercado, faixa de odd, jogador e evolução do lucro."""
+    if bets.empty:
+        return {
+            "by_kind": {},
+            "by_market": [],
+            "by_odds_band": [],
+            "by_player": [],
+            "cumulative": [],
+            "clv": None,
+        }
+    data = bets.copy()
+    by_kind = {kind: _group_metrics(rows) for kind, rows in data.groupby("kind")}
+    by_market = [{"market": m, **_group_metrics(r)} for m, r in data.groupby("market")]
+    bands = pd.cut(data["odds"], [1.0, 1.5, 1.8, 2.1, 2.6, 4.0, np.inf], right=False)
+    by_odds_band = [
+        {"band": str(band), **_group_metrics(rows)} for band, rows in data.groupby(bands, observed=True)
+    ]
+    players = data.loc[data["bet_type"].eq("player")]
+    by_player = sorted(
+        ({"player": p, **_group_metrics(r)} for p, r in players.groupby("selection")),
+        key=lambda row: row["profit"],
+        reverse=True,
+    )[:15]
+    settled = data.loc[data["profit"].notna() & data["status"].ne("pendente")].sort_values(
+        ["settled_at", "id"]
+    )
+    cumulative: list[dict] = []
+    for kind, rows in settled.groupby("kind"):
+        running = rows["profit"].cumsum()
+        cumulative.extend(
+            {"kind": kind, "n": i + 1, "date": d, "profit": float(v)}
+            for i, (d, v) in enumerate(zip(rows["game_date"], running, strict=True))
+        )
+    # CLV: quanto a odd pega superou a de fechamento (odd / fechamento − 1).
+    with_close = data.loc[data["closing_odds"].notna() & data["odds"].notna()]
+    clv = (
+        {
+            "bets": int(len(with_close)),
+            "average": float((with_close["odds"] / with_close["closing_odds"] - 1).mean()),
+        }
+        if len(with_close)
+        else None
+    )
+    return {
+        "by_kind": by_kind,
+        "by_market": by_market,
+        "by_odds_band": by_odds_band,
+        "by_player": by_player,
+        "cumulative": cumulative,
+        "clv": clv,
+    }
+
+
+def save_odds_snapshot(path: str | Path, quotes: list[dict]) -> None:
+    stamp = now_iso()
+    with connect(path) as connection:
+        connection.executemany(
+            "INSERT OR REPLACE INTO odds_snapshots VALUES (?,?,?,?,?,?)",
+            [
+                (stamp, q["game_key"], q["selection_key"], q["bookmaker"], q.get("line"), q["odds"])
+                for q in quotes
+            ],
+        )
+
+
+def line_movements(path: str | Path, game_keys: list[str]) -> dict[str, dict]:
+    """Primeira e última cotação de cada seleção/casa; marca mudança de linha ou de odd ≥ 5%."""
+    if not game_keys:
+        return {}
+    with connect(path) as connection:
+        rows = pd.read_sql_query(
+            f"SELECT * FROM odds_snapshots WHERE game_key IN ({','.join('?' * len(game_keys))}) "
+            "ORDER BY captured_at",
+            connection,
+            params=game_keys,
+        )
+    result = {}
+    for (selection, book), group in rows.groupby(["selection_key", "bookmaker"]):
+        first, last = group.iloc[0], group.iloc[-1]
+        moved = (first["line"] != last["line"] and pd.notna(first["line"])) or abs(
+            last["odds"] / first["odds"] - 1
+        ) >= 0.05
+        result[f"{selection}|{book}"] = {
+            "first_line": first["line"],
+            "last_line": last["line"],
+            "first_odds": float(first["odds"]),
+            "last_odds": float(last["odds"]),
+            "first_at": first["captured_at"],
+            "last_at": last["captured_at"],
+            "moved": bool(moved),
+        }
+    return result

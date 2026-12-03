@@ -1,0 +1,419 @@
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.betting import grading, tracker
+from src.betting.markets import add_market_columns, player_market_prior, player_profile, side_probabilities
+from src.betting.odds import (
+    bookmaker_margin,
+    edge,
+    expected_value,
+    implied_probability,
+    no_vig_probabilities,
+)
+from src.betting.odds_feed import parse_game_odds, parse_prop_odds
+from src.betting.parlay import Leg, analyze_parlay, joint_probability
+from src.betting.service import game_side_probability
+from src.betting.team_ratings import rest_days, team_game_table, team_summary
+
+
+# ------------------------------------------------------------------ odds
+def test_exemplo_do_enunciado_bate_com_as_formulas():
+    # Linha 24,5, P(over)=68%, odd 1,85 → implícita 54,05%, edge 13,95 p.p., EV 25,8%.
+    assert implied_probability(1.85) == pytest.approx(0.5405, abs=1e-4)
+    assert edge(0.68, 1.85) == pytest.approx(0.1395, abs=1e-4)
+    assert expected_value(0.68, 1.85) == pytest.approx(0.258, abs=1e-4)
+
+
+def test_ev_com_empate_devolve_a_aposta():
+    # 50% ganha, 20% empata, 30% perde, odd 2: 0,5×1 − 0,3 = 0,2.
+    assert expected_value(0.5, 2.0, push_probability=0.2) == pytest.approx(0.2)
+
+
+def test_margem_e_probabilidade_sem_margem():
+    assert bookmaker_margin(1.91, 1.91) == pytest.approx(2 / 1.91 - 1)
+    fair = no_vig_probabilities(1.5, 2.6)
+    assert sum(fair) == pytest.approx(1.0)
+    assert fair[0] > fair[1]
+
+
+@pytest.mark.parametrize("odds", [1.0, 0.5, float("nan"), -2])
+def test_odd_invalida_e_recusada(odds):
+    with pytest.raises(ValueError):
+        implied_probability(odds)
+
+
+def test_probabilidade_invalida_e_recusada():
+    with pytest.raises(ValueError):
+        expected_value(1.2, 2.0)
+    with pytest.raises(ValueError):
+        expected_value(0.7, 2.0, push_probability=0.5)
+
+
+# ------------------------------------------------------------------ classificação
+def _ctx(**overrides):
+    base = dict(season_games=20, history_games=40, coefficient_of_variation=0.3)
+    base.update(overrides)
+    return grading.Context(**base)
+
+
+def test_sem_odd_nunca_passa_de_sem_vantagem():
+    result = grading.assess(0.9, None, None, _ctx())
+    assert result.grade == grading.NO_EDGE
+    assert "Sem odd" in result.reasons[0]
+
+
+def test_probabilidade_alta_com_ev_negativo_e_evitar():
+    # 80% de acerto a odd 1,15 → EV −8%: alta probabilidade não é oportunidade.
+    p, odds = 0.80, 1.15
+    result = grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx())
+    assert result.grade == grading.AVOID
+
+
+def test_excelente_exige_valor_confianca_e_contexto_limpo():
+    p, odds = 0.60, 1.95  # EV +17%, edge 8,7 p.p.
+    assert grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx()).grade == grading.EXCELLENT
+    duvida = grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx(injury_status="Questionável"))
+    assert duvida.grade == grading.MODERATE
+    assert any("não confirmada" in r for r in duvida.risks)
+    moved = grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx(line_moved=True))
+    assert moved.grade == grading.MODERATE
+
+
+def test_edge_suspeito_e_rebaixado():
+    p, odds = 0.80, 1.90  # edge 27 p.p.
+    result = grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx())
+    assert result.grade == grading.MODERATE
+    assert any("15 p.p." in r for r in result.risks)
+
+
+def test_jogador_fora_e_evitar_mesmo_com_valor():
+    p, odds = 0.6, 2.0
+    assert (
+        grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx(injury_status="Fora")).grade
+        == grading.AVOID
+    )
+
+
+def test_confianca_estatistica_nao_e_probabilidade():
+    assert grading.statistical_confidence(_ctx(season_games=3)) == "Baixa"
+    assert grading.statistical_confidence(_ctx()) == "Alta"
+    assert grading.statistical_confidence(_ctx(season_games=10)) == "Média"
+
+
+# ------------------------------------------------------------------ mercados
+def test_lados_somam_um_e_linha_quebrada_nao_tem_empate():
+    probs = side_probabilities(22.0, 8.0, 21.5)
+    assert probs["over"] + probs["under"] + probs["push"] == pytest.approx(1.0)
+    assert probs["push"] == pytest.approx(0.0, abs=1e-12)
+    inteira = side_probabilities(22.0, 8.0, 22.0)
+    assert inteira["push"] > 0
+    assert probs["low"] < 22 < probs["high"]
+
+
+def _player_history(n=20, season="2026-27", start="2026-10-20"):
+    dates = pd.date_range(start, periods=n, freq="2D")
+    rng = np.random.default_rng(1)
+    frame = pd.DataFrame(
+        {
+            "game_id": [f"g{i}" for i in range(n)],
+            "player_id": 7,
+            "player_name": "Teste",
+            "team": "AAA",
+            "opponent": ["BBB" if i % 2 else "CCC" for i in range(n)],
+            "game_date": dates,
+            "season": season,
+            "minutes": 32.0,
+            "pts": rng.poisson(20, n).astype(float),
+            "reb": rng.poisson(6, n).astype(float),
+            "ast": rng.poisson(5, n).astype(float),
+        }
+    )
+    return add_market_columns(frame)
+
+
+def test_prior_usa_so_jogos_anteriores():
+    history = _player_history()
+    cutoff = history["game_date"].iloc[10]
+    prior = player_market_prior(history, "pts", "2026-27", cutoff)
+    future = history.copy()
+    future.loc[future["game_date"] >= cutoff, "pts"] = 999
+    assert player_market_prior(future, "pts", "2026-27", cutoff) == prior
+    assert prior["season_games"] == 10
+
+
+def test_pra_e_a_soma_dos_tres():
+    history = _player_history()
+    assert (history["pra"] == history["pts"] + history["reb"] + history["ast"]).all()
+
+
+def test_perfil_tem_medias_e_confronto():
+    profile = player_profile(_player_history(), "pts", opponent="BBB")
+    assert profile["season_games"] == 20
+    assert profile["vs_opponent_games"] == 10
+    assert len(profile["recent"]) == 15
+    assert 0 <= profile["consistency"] <= 1
+
+
+# ------------------------------------------------------------------ times
+def _box(game_id, date, home, away, home_pts, away_pts):
+    rows = []
+    for team, opp, pts, is_home in ((home, away, home_pts, 1), (away, home, away_pts, 0)):
+        rows.append(
+            dict(
+                game_id=game_id,
+                game_date=pd.Timestamp(date),
+                season="2026-27",
+                team=team,
+                opponent=opp,
+                is_home=is_home,
+                pts=pts,
+                fga=85,
+                fta=20,
+                oreb=10,
+                tov=13,
+                minutes=240,
+            )
+        )
+    return rows
+
+
+def test_tabela_de_times_calcula_posses_e_ratings():
+    rows = _box("1", "2026-11-01", "AAA", "BBB", 110, 100) + _box("2", "2026-11-02", "BBB", "AAA", 120, 90)
+    table = team_game_table(pd.DataFrame(rows))
+    poss = 85 - 10 + 13 + 0.44 * 20
+    first = table.loc[(table.game_id == "1") & (table.team == "AAA")].iloc[0]
+    assert first["poss"] == pytest.approx(poss)
+    assert first["ortg"] == pytest.approx(100 * 110 / poss)
+    assert first["pace"] == pytest.approx(poss)
+    summary = team_summary(table).set_index("team")
+    assert summary.loc["AAA", "record"] == "1-1"
+    assert rest_days(table, "AAA", pd.Timestamp("2026-11-03")) == 1
+
+
+# ------------------------------------------------------------------ jogo
+def test_probabilidades_de_mercados_de_jogo():
+    projection = dict(
+        home_win_probability=0.7,
+        away_win_probability=0.3,
+        margin=6.0,
+        total=220.0,
+        margin_sigma=12.0,
+        total_sigma=15.0,
+    )
+    assert game_side_probability(projection, {"market": "moneyline", "team": "HOM"}, "HOM") == 0.7
+    # Visitante +6: cobre se margem do visitante + 6 > 0 → exatamente 50% com margem projetada −6.
+    away = game_side_probability(projection, {"market": "spread", "team": "AWY", "line": 6.0}, "HOM")
+    assert away == pytest.approx(0.5)
+    over = game_side_probability(
+        projection, {"market": "total", "team": "HOM", "side": "Over", "line": 220.0}, "HOM"
+    )
+    assert over == pytest.approx(0.5)
+
+
+# ------------------------------------------------------------------ múltiplas
+def test_independentes_multiplicam():
+    assert joint_probability([0.5, 0.6], np.eye(2)) == pytest.approx(0.3)
+
+
+def test_correlacao_positiva_aumenta_a_probabilidade_conjunta():
+    corr = np.array([[1.0, 0.6], [0.6, 1.0]])
+    assert joint_probability([0.5, 0.5], corr) > 0.25 + 0.05
+
+
+def _history_two_players(n=40):
+    rng = np.random.default_rng(3)
+    base = rng.normal(0, 5, n)
+    rows = []
+    for i in range(n):
+        rows.append(dict(game_id=f"g{i}", player_id=1, pts=20 + base[i], reb=8 + 0.4 * base[i]))
+        rows.append(dict(game_id=f"g{i}", player_id=2, pts=15 + base[i] + rng.normal(0, 1), reb=5.0))
+    frame = pd.DataFrame(rows)
+    frame["pr"] = frame["pts"] + frame["reb"]
+    return frame
+
+
+def test_multipla_detecta_correlacao_e_redundancia():
+    history = _history_two_players()
+    legs = [
+        Leg("a", "G1", 0.55, 1.9, "player", "pts", "Over", player_id=1, label="A pontos"),
+        Leg("b", "G1", 0.55, 1.9, "player", "pts", "Over", player_id=2, label="B pontos"),
+        Leg("c", "G2", 0.55, 1.9, "player", "pts", "Over", player_id=1, label="A outro jogo"),
+    ]
+    result = analyze_parlay(legs, history, pd.DataFrame(columns=["game_id", "team", "pts", "opp_pts"]))
+    same_game = next(p for p in result["pairs"] if {p["a"], p["b"]} == {"a", "b"})
+    assert same_game["rho"] > 0.7
+    assert result["joint_probability"] > result["independent_probability"]
+    assert result["redundancies"]
+    assert result["risk"] == "Alto"
+    assert result["combined_odds"] == pytest.approx(1.9**3)
+    # Jogos diferentes não entram na matriz como correlacionados.
+    assert all({p["a"], p["b"]} != {"a", "c"} for p in result["pairs"])
+
+
+def test_multipla_sem_odd_nao_inventa_retorno():
+    legs = [
+        Leg("a", "G1", 0.6, None, "player", "pts", "Over", player_id=1),
+        Leg("b", "G2", 0.6, 1.8, "player", "pts", "Over", player_id=2),
+    ]
+    result = analyze_parlay(
+        legs, _history_two_players(), pd.DataFrame(columns=["game_id", "team", "pts", "opp_pts"])
+    )
+    assert result["combined_odds"] is None and result["expected_value"] is None
+    assert result["joint_probability"] == pytest.approx(0.36)
+    assert result["notes"]
+
+
+def test_multipla_precisa_de_duas_selecoes():
+    with pytest.raises(ValueError):
+        analyze_parlay(
+            [Leg("a", "G", 0.5, 2.0, "player", "pts", "Over", player_id=1)], pd.DataFrame(), pd.DataFrame()
+        )
+
+
+# ------------------------------------------------------------------ tracker
+def test_tracker_liquida_e_calcula_metricas(tmp_path):
+    path = tmp_path / "bt.sqlite"
+    common = dict(
+        game_date="2026-11-01",
+        game_key="2026-11-01:AAA:BBB",
+        matchup="BBB @ AAA",
+        bet_type="player",
+        market="pts",
+        line=19.5,
+        selection="Teste",
+        player_id=7,
+        team="AAA",
+        probability=0.6,
+        stake=10,
+    )
+    tracker.add_bet(path, {**common, "kind": "apostado", "side": "Over", "odds": 1.9, "expected_value": 0.14})
+    tracker.add_bet(path, {**common, "kind": "simulado", "side": "Under", "odds": 2.0, "expected_value": 0.2})
+    tracker.add_bet(
+        path,
+        {
+            **common,
+            "kind": "nao_apostado",
+            "side": "Over",
+            "odds": None,
+            "expected_value": None,
+            "player_id": 99,
+            "selection": "Reserva",
+        },
+    )
+    with pytest.raises(ValueError):
+        tracker.add_bet(path, {**common, "kind": "apostado", "side": "Over", "odds": None})
+
+    history = pd.DataFrame([dict(player_id=7, game_date=pd.Timestamp("2026-11-01"), pts=25.0)])
+    teams = pd.DataFrame([dict(team="AAA", game_date=pd.Timestamp("2026-11-01"), pts=110, opp_pts=100)])
+    assert tracker.settle_bets(path, history, teams, today="2026-11-02") == 3
+    bets = tracker.list_bets(path).set_index("kind")
+    assert bets.loc["apostado", "status"] == "ganha"
+    assert bets.loc["apostado", "profit"] == pytest.approx(9.0)
+    assert bets.loc["simulado", "profit"] == pytest.approx(-10.0)
+    assert bets.loc["nao_apostado", "status"] == "anulada"  # o time jogou e o atleta não
+
+    tracker.update_bet(path, int(bets.loc["apostado", "id"]), closing_odds=1.8)
+    result = tracker.metrics(tracker.list_bets(path))
+    assert result["by_kind"]["apostado"]["roi"] == pytest.approx(0.9)
+    assert result["by_kind"]["simulado"]["roi"] == pytest.approx(-1.0)
+    assert result["clv"]["average"] == pytest.approx(1.9 / 1.8 - 1)
+
+
+def test_tracker_nao_liquida_o_dia_de_hoje(tmp_path):
+    path = tmp_path / "bt.sqlite"
+    tracker.add_bet(
+        path,
+        dict(
+            game_date="2026-11-01",
+            game_key="k",
+            matchup="m",
+            kind="simulado",
+            bet_type="player",
+            market="pts",
+            side="Over",
+            line=1.5,
+            selection="x",
+            player_id=1,
+            team="AAA",
+            odds=2.0,
+            probability=0.5,
+            stake=1,
+        ),
+    )
+    assert (
+        tracker.settle_bets(
+            path,
+            pd.DataFrame(columns=["player_id", "game_date", "pts"]).astype({"game_date": "datetime64[ns]"}),
+            pd.DataFrame(columns=["team", "game_date", "pts", "opp_pts"]).astype(
+                {"game_date": "datetime64[ns]"}
+            ),
+            today="2026-11-01",
+        )
+        == 0
+    )
+
+
+def test_movimento_de_linha(tmp_path):
+    path = tmp_path / "bt.sqlite"
+    quote = dict(game_key="K", selection_key="x|pts|Over", bookmaker="Casa", line=20.5, odds=1.9)
+    tracker.save_odds_snapshot(path, [quote])
+    import time
+
+    time.sleep(1.1)
+    tracker.save_odds_snapshot(path, [{**quote, "line": 21.5}])
+    moves = tracker.line_movements(path, ["K"])
+    assert moves["x|pts|Over|Casa"]["moved"] is True
+
+
+# ------------------------------------------------------------------ odds feed
+def test_parse_de_odds_de_jogo_e_props():
+    event = {
+        "id": "e1",
+        "commence_time": "2026-12-04T01:00:00Z",
+        "home_team": "Chicago Bulls",
+        "away_team": "Cleveland Cavaliers",
+        "bookmakers": [
+            {
+                "title": "Casa",
+                "markets": [
+                    {
+                        "key": "h2h",
+                        "outcomes": [
+                            {"name": "Chicago Bulls", "price": 2.1},
+                            {"name": "Cleveland Cavaliers", "price": 1.75},
+                        ],
+                    },
+                    {"key": "spreads", "outcomes": [{"name": "Chicago Bulls", "price": 1.91, "point": 3.5}]},
+                    {
+                        "key": "totals",
+                        "outcomes": [
+                            {"name": "Over", "price": 1.9, "point": 228.5},
+                            {"name": "Under", "price": 0.9, "point": 228.5},
+                        ],
+                    },
+                    {
+                        "key": "player_points_rebounds_assists",
+                        "outcomes": [
+                            {"name": "Over", "description": "Coby White", "price": 1.87, "point": 30.5}
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    game = parse_game_odds([event])
+    assert {q["game_key"] for q in game} == {"2026-12-03:CHI:CLE"}  # data do jogo no horário do leste
+    assert {(q["market"], q["team"], q["side"]) for q in game} == {
+        ("moneyline", "CHI", "win"),
+        ("moneyline", "CLE", "win"),
+        ("spread", "CHI", "cover"),
+        ("total", "CHI", "Over"),
+    }  # a odd 0,9 inválida foi descartada
+    props = parse_prop_odds(event)
+    assert props == [
+        {**props[0], "market": "pra", "side": "Over", "line": 30.5, "odds": 1.87, "player_name": "Coby White"}
+    ]
+    assert math.isclose(props[0]["odds"], 1.87)

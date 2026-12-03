@@ -1,0 +1,172 @@
+"""Mercados de jogador: definição, histórico, probabilidade contra uma linha e perfil."""
+
+from __future__ import annotations
+
+import math
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ..player_metrics import add_efficiency_metrics
+from ..prop_probability import count_distribution
+
+
+@dataclass(frozen=True)
+class PropMarket:
+    key: str
+    label: str
+    columns: tuple[str, ...]
+    odds_api_key: str
+    min_season_mean: float  # abaixo disso o mercado não é analisado para o jogador
+
+
+PROP_MARKETS: dict[str, PropMarket] = {
+    m.key: m
+    for m in (
+        PropMarket("pts", "Pontos", ("pts",), "player_points", 6.0),
+        PropMarket("reb", "Rebotes", ("reb",), "player_rebounds", 2.0),
+        PropMarket("ast", "Assistências", ("ast",), "player_assists", 1.5),
+        PropMarket("pr", "Pontos + Rebotes", ("pts", "reb"), "player_points_rebounds", 8.0),
+        PropMarket("pa", "Pontos + Assistências", ("pts", "ast"), "player_points_assists", 8.0),
+        PropMarket("ra", "Rebotes + Assistências", ("reb", "ast"), "player_rebounds_assists", 3.5),
+        PropMarket("pra", "PRA", ("pts", "reb", "ast"), "player_points_rebounds_assists", 10.0),
+        PropMarket("stl", "Roubos", ("stl",), "player_steals", 0.6),
+        PropMarket("blk", "Tocos", ("blk",), "player_blocks", 0.5),
+        PropMarket("tov", "Erros (turnovers)", ("tov",), "player_turnovers", 1.0),
+        PropMarket("fg3m", "Cestas de 3", ("fg3m",), "player_threes", 0.8),
+    )
+}
+ODDS_API_TO_MARKET = {m.odds_api_key: m.key for m in PROP_MARKETS.values()}
+
+_BASE_COLUMNS = (
+    "game_id,player_id,player_name,team,opponent,is_home,game_date,season,minutes,"
+    "pts,reb,ast,stl,blk,tov,fg3m,fga,fta,fgm,oreb,dreb,pf,fg3a,ftm"
+)
+
+
+def add_market_columns(history: pd.DataFrame) -> pd.DataFrame:
+    """Colunas dos mercados combinados (PRA etc.) somadas por jogo."""
+    frame = history.copy()
+    for market in PROP_MARKETS.values():
+        if len(market.columns) > 1:
+            frame[market.key] = frame[list(market.columns)].sum(axis=1)
+    return frame
+
+
+def load_market_history(db_path: str | Path, limit: int = 60_000) -> pd.DataFrame:
+    """Histórico jogador-partida com minutos > 0, colunas de mercado e uso ofensivo."""
+    if not Path(db_path).exists():
+        return pd.DataFrame()
+    with closing(sqlite3.connect(db_path, timeout=15)) as connection:
+        exists = connection.execute("SELECT 1 FROM sqlite_master WHERE name='player_game_stats'").fetchone()
+        if not exists:
+            return pd.DataFrame()
+        rows = pd.read_sql_query(
+            f"SELECT {_BASE_COLUMNS} FROM player_game_stats WHERE minutes > 0 "
+            "ORDER BY game_date DESC, game_id DESC LIMIT ?",
+            connection,
+            params=(limit,),
+        )
+    if rows.empty:
+        return rows
+    rows["game_date"] = pd.to_datetime(rows["game_date"])
+    rows = add_efficiency_metrics(rows)
+    return add_market_columns(rows).sort_values(["game_date", "game_id"]).reset_index(drop=True)
+
+
+def player_market_prior(
+    player_history: pd.DataFrame, market: str, season: str, before: pd.Timestamp
+) -> dict | None:
+    """Média e dispersão esperadas para o próximo jogo, só com jogos anteriores a `before`.
+
+    Mesma lógica de `prop_model.player_prior` (taxa por minuto 60% recente / 40% temporada,
+    minutos esperados e binomial negativa), generalizada para qualquer coluna de mercado.
+    """
+    rows = player_history.loc[player_history["game_date"].lt(before)].tail(40)
+    if len(rows) < 3:
+        return None
+    current = rows.loc[rows["season"].eq(season)]
+    if current.empty or (before - current["game_date"].max()).days > 14:
+        return None
+    recent = current.tail(5)
+    previous = rows.loc[~rows["season"].eq(season)].tail(10)
+    rate_recent = float(recent[market].sum() / recent["minutes"].sum())
+    rate_season = float(current[market].sum() / current["minutes"].sum())
+    expected_minutes = float(0.7 * recent["minutes"].mean() + 0.3 * current["minutes"].mean())
+    rate = 0.6 * rate_recent + 0.4 * rate_season
+    reference_mean = float(current[market].mean())
+    if not previous.empty:
+        weight = min(1.0, len(current) / 5)
+        rate = weight * rate + (1 - weight) * float(previous[market].sum() / previous["minutes"].sum())
+        reference_mean = weight * reference_mean + (1 - weight) * float(previous[market].mean())
+        expected_minutes = weight * expected_minutes + (1 - weight) * float(previous["minutes"].mean())
+    expected_minutes = float(np.clip(expected_minutes, 0, 48))
+    rate = max(rate, 0.001)
+    mean = rate * expected_minutes
+    tail = rows.tail(20)
+    normalized = tail[market] / tail["minutes"] * expected_minutes
+    variance = max(float(normalized.var(ddof=1)), mean * 1.3, mean + 0.1)
+    shape = float(np.clip(mean * mean / (variance - mean), 1.0, 60.0))
+    return {
+        "mean": mean,
+        "minutes": expected_minutes,
+        "shape": shape,
+        "reference_mean": reference_mean,
+        "season_games": len(current),
+        "history_games": len(rows),
+        "last_game": current["game_date"].max().date().isoformat(),
+    }
+
+
+def side_probabilities(mean: float, shape: float, line: float) -> dict[str, float]:
+    """P(over), P(under) e P(empate) de uma contagem binomial negativa contra a linha."""
+    if not math.isfinite(line) or line < 0:
+        raise ValueError(f"Linha inválida: {line!r}")
+    distribution = count_distribution(mean, shape)
+    over = float(distribution.sf(math.floor(line)))
+    under = float(distribution.cdf(math.ceil(line) - 1))
+    push = max(0.0, 1.0 - over - under)
+    low, high = (float(distribution.ppf(q)) for q in (0.1, 0.9))
+    return {"over": over, "under": under, "push": push, "low": low, "high": high}
+
+
+def player_profile(player_history: pd.DataFrame, market: str, opponent: str | None = None) -> dict:
+    """Médias (temporada, 5, 10, 15), desvio, consistência e confronto, sem projeção."""
+    rows = player_history.sort_values("game_date")
+    season = rows["season"].iloc[-1]
+    current = rows.loc[rows["season"].eq(season)]
+    values = current[market].astype(float)
+
+    def mean_last(n: int) -> float | None:
+        return float(values.tail(n).mean()) if len(values) else None
+
+    std = float(values.std(ddof=1)) if len(values) > 1 else None
+    season_mean = float(values.mean()) if len(values) else None
+    # Consistência: 1 − coeficiente de variação, limitado a [0, 1].
+    consistency = float(np.clip(1 - std / season_mean, 0, 1)) if std is not None and season_mean else None
+    versus = rows.loc[rows["opponent"].eq(opponent)] if opponent else rows.iloc[:0]
+    usage = current["usage_pct"].tail(10) if "usage_pct" in current else pd.Series(dtype=float)
+    return {
+        "season": season,
+        "season_games": int(len(values)),
+        "season_mean": season_mean,
+        "last5": mean_last(5),
+        "last10": mean_last(10),
+        "last15": mean_last(15),
+        "std": std,
+        "consistency": consistency,
+        "minutes_last10": float(current["minutes"].tail(10).mean()) if len(current) else None,
+        "usage_last10": float(usage.mean()) if usage.notna().any() else None,
+        "vs_opponent_mean": float(versus[market].mean()) if len(versus) else None,
+        "vs_opponent_games": int(len(versus)),
+        "recent": [
+            {"date": d.date().isoformat(), "opponent": o, "value": float(v), "minutes": float(m)}
+            for d, o, v, m in current[["game_date", "opponent", market, "minutes"]]
+            .tail(15)
+            .itertuples(index=False)
+        ],
+    }
