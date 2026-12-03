@@ -1,5 +1,6 @@
 import hashlib
 import sqlite3
+from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -74,9 +75,9 @@ def test_nuvem_configura_ambiente_e_descarta_tokens(monkeypatch):
 def test_nuvem_usa_diretorio_gravavel_por_padrao(monkeypatch):
     monkeypatch.setenv("NBA_DEPLOY_MODE", "cloud")
     monkeypatch.delenv("NBA_DATA_HOME", raising=False)
-    assert str(state_root()) == "/tmp/nba-data"
+    assert state_root() == Path("/tmp/nba-data").resolve()
     monkeypatch.setenv("NBA_DATA_HOME", "/tmp/outro")
-    assert str(state_root()) == "/tmp/outro"
+    assert state_root() == Path("/tmp/outro").resolve()
 
 
 def test_token_do_arquivo_e_sempre_vazio_na_nuvem(monkeypatch):
