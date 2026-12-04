@@ -177,17 +177,20 @@ def settle_bets(path: str | Path, player_history: pd.DataFrame, team_games: pd.D
         pending = connection.execute(
             "SELECT * FROM bets WHERE status='pendente' AND game_date < ?", (today,)
         ).fetchall()
+        if not pending:
+            return 0
         players, teams = index_by_day(player_history, "player_id"), index_by_day(team_games, "team")
         for bet in pending:
             result = resolve(bet, players, teams)
             if result is None:
                 continue  # jogo ainda não está no banco
             status, value = result
-            connection.execute(
-                "UPDATE bets SET status=?, result_value=?, profit=?, settled_at=? WHERE id=?",
+            # status='pendente' de novo: dois pedidos simultâneos não liquidam o mesmo registro duas vezes.
+            changed += connection.execute(
+                "UPDATE bets SET status=?, result_value=?, profit=?, settled_at=? "
+                "WHERE id=? AND status='pendente'",
                 (status, value, _profit(status, bet["stake"], bet["odds"]), now_iso(), bet["id"]),
-            )
-            changed += 1
+            ).rowcount
     return changed
 
 

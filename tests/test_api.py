@@ -316,3 +316,20 @@ def test_falha_parcial_nas_odds_nao_apaga_cotacoes_anteriores(client, monkeypatc
 def test_id_de_card_malformado_responde_422(client):
     body = {"card_id": "abc", "kind": "simulado", "stake": 1}  # corpo válido: só o id está malformado
     assert client.post("/api/bets", json=body).status_code == 422
+
+
+def test_tracker_fecha_sozinho_os_jogos_encerrados(client):
+    from src.betting import tracker
+
+    history = service.load_context(main.db_path())["history"]
+    game = history.sort_values("game_date").iloc[-1]  # jogo já no box score, de um dia anterior
+    day = game["game_date"].date().isoformat()
+    tracker.add_bet(
+        main.tracker_path(),
+        dict(game_date=day, game_key=f"{day}:x", matchup="m", kind="simulado", bet_type="player",
+             market="pts", side="Over", line=0.5, selection="x", player_id=int(game["player_id"]),
+             team=game["team"], probability=0.6, stake=1, odds=2.0),
+    )  # fmt: skip
+    bet = client.get("/api/bets").json()[0]  # só abrir o Tracker já fecha, sem clicar em liquidar
+    assert bet["status"] in {"ganha", "perdida"} and bet["result_value"] == game["pts"]
+    assert client.post("/api/bets/settle").json() == {"settled": 0}  # nada fica para fechar de novo

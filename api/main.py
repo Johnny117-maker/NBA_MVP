@@ -131,6 +131,7 @@ def overview() -> dict:
     for card in data["cards"]:
         counts[card["grade"]] += 1
     top = [c for c in data["cards"] if GRADE_RANK[c["grade"]] <= GRADE_RANK["Oportunidade moderada"]][:3]
+    _settle_finished()
     bets = tracker.list_bets(tracker_path())
     return {
         "day": data["day"],
@@ -339,10 +340,19 @@ def parlay(body: ParlayIn) -> dict:
 
 
 # ---------------------------------------------------------------- bet tracker
+def _settle_finished() -> int:
+    """Fecha os registros de jogos já no box score; roda a cada leitura do Tracker (barato sem pendentes)."""
+    context = service.load_context(db_path())
+    return tracker.settle_bets(
+        tracker_path(), context["history"], context["team_table"], service.today_et().isoformat()
+    )
+
+
 @app.get("/api/bets")
 def bets(kind: str | None = None) -> list[dict]:
     if kind is not None and kind not in tracker.KINDS:
         raise HTTPException(422, "Tipo inválido.")
+    _settle_finished()
     return clean(tracker.list_bets(tracker_path(), kind).to_dict("records"))
 
 
@@ -397,15 +407,12 @@ def delete_bet(bet_id: int) -> None:
 
 @app.post("/api/bets/settle")
 def settle() -> dict:
-    context = service.load_context(db_path())
-    changed = tracker.settle_bets(
-        tracker_path(), context["history"], context["team_table"], service.today_et().isoformat()
-    )
-    return {"settled": changed}
+    return {"settled": _settle_finished()}
 
 
 @app.get("/api/bets/metrics")
 def bet_metrics(kind: str | None = None) -> dict:
+    _settle_finished()
     return clean(tracker.metrics(tracker.list_bets(tracker_path(), kind)))
 
 
