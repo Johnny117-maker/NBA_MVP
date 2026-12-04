@@ -48,6 +48,22 @@ if /i "%~1"=="--verificar" goto :verify_start
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0..\scripts\prepare_start.ps1" -ProjectRoot "%CD%" -Port 8501
 if errorlevel 1 goto :fail
 
+rem API (porta 8000) e site Next.js (porta 3000), cada um na sua janela. Pula o que ja estiver rodando.
+netstat -ano | findstr /r /c:":8000 .*LISTENING" >nul
+if errorlevel 1 (
+    echo Iniciando a API em http://localhost:8000 ...
+    start "NBA Analytics Lab - API" /d "%CD%" "%VENV_PY%" -m uvicorn api.main:app --reload --port 8000
+) else echo A API ja esta rodando na porta 8000.
+
+netstat -ano | findstr /r /c:":3000 .*LISTENING" >nul
+if errorlevel 1 (
+    if exist "%CD%\web\node_modules" (
+        echo Iniciando o site em http://localhost:3000 ...
+        start "NBA Analytics Lab - Site" /d "%CD%\web" cmd /k npm run dev
+    ) else echo [AVISO] web\node_modules nao existe: rode "npm install" na pasta web para abrir o site.
+) else echo O site ja esta rodando na porta 3000.
+echo.
+
 :run_app
 echo Iniciando o Streamlit...
 echo Endereco do projeto: http://localhost:8501
