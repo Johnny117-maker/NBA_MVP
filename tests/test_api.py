@@ -333,3 +333,17 @@ def test_tracker_fecha_sozinho_os_jogos_encerrados(client):
     bet = client.get("/api/bets").json()[0]  # só abrir o Tracker já fecha, sem clicar em liquidar
     assert bet["status"] in {"ganha", "perdida"} and bet["result_value"] == game["pts"]
     assert client.post("/api/bets/settle").json() == {"settled": 0}  # nada fica para fechar de novo
+
+
+def test_painel_de_modelos_confere_as_previsoes_sozinho(client):
+    from src.ml import tracking
+    from tests.test_ml_tracking import VERSIONS, _card
+
+    game = service.load_context(main.db_path())["history"].sort_values("game_date").iloc[-1]
+    day = game["game_date"].date().isoformat()
+    card = _card(player_id=int(game["player_id"]), team=game["team"], game_key=f"{day}:x", line=0.5)
+    memory = tracking.predictions_path(main.tracker_path())
+    tracking.record_predictions(memory, [card], day, VERSIONS)
+    client.get("/api/ml/performance")  # só abrir o painel confere com o box score
+    settled = tracking.load_predictions(memory).set_index("game_key").loc[f"{day}:x"]
+    assert settled["status"] == "liquidada" and settled["actual"] == game["pts"]

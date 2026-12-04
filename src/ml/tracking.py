@@ -200,6 +200,8 @@ def settle_predictions(
             "WHERE r.prediction_id IS NULL AND p.game_date < ?",
             (today,),
         ).fetchall()
+        if not pending:
+            return 0
         added = 0
         players, teams = index_by_day(player_history, "player_id"), index_by_day(team_games, "team")
         for row in pending:
@@ -211,11 +213,11 @@ def settle_predictions(
             projection = bet["projection"]
             abs_error = abs(actual - projection) if actual is not None and projection is not None else None
             pct_error = abs_error / abs(actual) if abs_error is not None and actual else None
-            connection.execute(
-                "INSERT INTO prediction_results VALUES (?,?,?,?,?,?,?)",
+            # OR IGNORE: dois pedidos simultâneos não falham nem gravam o resultado duas vezes.
+            added += connection.execute(
+                "INSERT OR IGNORE INTO prediction_results VALUES (?,?,?,?,?,?,?)",
                 (bet["id"], actual, bet["line"], _OUTCOME[status], abs_error, pct_error, _now()),
-            )
-            added += 1
+            ).rowcount
     return added
 
 

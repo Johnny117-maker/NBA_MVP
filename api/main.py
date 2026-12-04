@@ -34,6 +34,7 @@ from src.betting.team_ratings import team_summary
 from src.live_providers import FeedClient, ProviderError
 from src.live_store import get_state, set_state
 from src.logging_setup import configure_logging
+from src.ml import inference, tracking
 from src.provider_settings import load_api_keys
 
 from .ml import router as ml_router
@@ -86,11 +87,15 @@ def _parse_day(day: str | None) -> date | None:
 
 
 def get_board(day: date | None = None, refresh: bool = False) -> dict:
-    key = (day or service.today_et()).isoformat()
+    today = service.today_et()
+    if day in (None, today):
+        inference.ensure_projections(db_path(), today)  # 1ª abertura do dia: o motor calcula em segundo plano
+    key = (day or today).isoformat()
     with _board_lock:
         cached = _board_cache.get(key)
         if cached and not refresh and time.monotonic() - cached[0] < BOARD_TTL_SECONDS:
             return cached[1]
+        _settle_finished()
         board = clean(service.build_board(db_path(), tracker_path(), day))
         _board_cache[key] = (time.monotonic(), board)
         return board
@@ -341,11 +346,16 @@ def parlay(body: ParlayIn) -> dict:
 
 # ---------------------------------------------------------------- bet tracker
 def _settle_finished() -> int:
-    """Fecha os registros de jogos já no box score; roda a cada leitura do Tracker (barato sem pendentes)."""
+    """Fecha os registros do Tracker e confere as previsões do motor com o box score. Barato sem pendentes.
+
+    Roda ao abrir o board, o Tracker e o painel de modelos. Devolve quantos registros do Tracker fecharam.
+    """
     context = service.load_context(db_path())
-    return tracker.settle_bets(
-        tracker_path(), context["history"], context["team_table"], service.today_et().isoformat()
-    )
+    args = (context["history"], context["team_table"], service.today_et().isoformat())
+    memory = tracking.predictions_path(tracker_path())
+    if memory.exists():
+        tracking.settle_predictions(memory, *args)
+    return tracker.settle_bets(tracker_path(), *args)
 
 
 @app.get("/api/bets")

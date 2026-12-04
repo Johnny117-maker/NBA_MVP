@@ -1,3 +1,5 @@
+import threading
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -218,3 +220,25 @@ def test_sem_modelo_aprovado_nao_baixa_nada(tmp_path, monkeypatch):
     monkeypatch.setattr("src.betting.service.load_context", lambda *_: {"history": pd.DataFrame()})
     result = inference.run_projections(tmp_path / "nba.db", date(2026, 12, 2))
     assert result["reason"] == "Nenhum modelo aprovado"
+
+
+def test_board_dispara_as_projecoes_do_dia_uma_vez(tmp_path, monkeypatch):
+    from datetime import date
+
+    from src.live_store import set_state
+
+    ran = []
+    monkeypatch.setenv("NBA_AUTO_SYNC", "1")
+    monkeypatch.setattr(inference, "_started", set())
+    monkeypatch.setattr(inference, "run_projections", lambda db, day: ran.append(day) or {})
+    db, day = tmp_path / "nba.db", date(2026, 12, 4)
+    assert inference.ensure_projections(db, day) is True
+    assert inference.ensure_projections(db, day) is False  # já disparado neste processo
+    set_state(db, "ml_projections:2026-12-05", {"players": {}})
+    assert inference.ensure_projections(db, date(2026, 12, 5)) is False  # o dia já tem projeção
+    monkeypatch.setenv("NBA_AUTO_SYNC", "0")
+    assert inference.ensure_projections(db, date(2026, 12, 6)) is False  # desligado (testes, nuvem)
+    for thread in threading.enumerate():
+        if thread.name == "ml-projections":
+            thread.join(5)
+    assert ran == [day]

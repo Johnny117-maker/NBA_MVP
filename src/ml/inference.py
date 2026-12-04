@@ -11,6 +11,9 @@ método atual, e a contagem aparece no relatório.
 
 from __future__ import annotations
 
+import logging
+import os
+import threading
 from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
@@ -28,6 +31,8 @@ from .registry import production_model
 from .walkforward import VALIDATION_ROWS
 
 GRID_PADDING = 12  # linhas de meio ponto até ~3× a média + 12
+_started: set[tuple[str, str]] = set()
+_started_lock = threading.Lock()
 
 
 def espn_season(game: LiveGame) -> int:
@@ -268,3 +273,29 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
             (STATE_PREFIX + "%", STATE_PREFIX + day.isoformat()),
         )
     return {k: v for k, v in report.items() if k != "players"} | {"projections": len(report["players"])}
+
+
+def ensure_projections(db_path: str | Path, day: date) -> bool:
+    """Dispara `run_projections` em segundo plano se o dia ainda não tem projeção. True = disparou.
+
+    shortcut: uma tentativa por dia e por processo; se falhar (rede), só tenta de novo ao reiniciar a API.
+    """
+    from ..live_store import get_state
+
+    if os.environ.get("NBA_AUTO_SYNC", "1").strip().lower() in {"0", "false", "off"}:
+        return False
+    key = (str(Path(db_path).resolve()), day.isoformat())
+    with _started_lock:
+        if key in _started or get_state(db_path, STATE_PREFIX + day.isoformat(), None) is not None:
+            return False
+        _started.add(key)
+
+    def run() -> None:
+        try:
+            result = run_projections(db_path, day)
+            logging.getLogger(__name__).info("Projeções do motor de %s: %s", day, result)
+        except Exception:  # thread de fundo: registra e deixa o board no método atual
+            logging.getLogger(__name__).exception("Falha nas projeções do motor de %s", day)
+
+    threading.Thread(target=run, name="ml-projections", daemon=True).start()
+    return True

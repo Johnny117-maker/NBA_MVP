@@ -181,6 +181,9 @@ def _prospective() -> dict:
 
 @router.get("/performance")
 def performance() -> dict:
+    from .main import _settle_finished  # aqui: main importa este módulo
+
+    _settle_finished()
     key = (_mtime(ml_dir() / "report.json"), _mtime(ml_dir() / "registry.sqlite"))
     result = _cached("performance", key, _performance)
     return clean(result | {"prospective": _prospective()})
