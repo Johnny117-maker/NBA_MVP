@@ -57,6 +57,8 @@ São 9 janelas: 2024-25 (4), 2025-26 (4) e 2026-27 (1). As variáveis de um jogo
 
 O que vai para produção é a **política** "treinar todos e usar o melhor na validação", porque é ela que o walk-forward testa de ponta a ponta. Um candidato reprovado fica registrado com o motivo. Promover outro aposenta o anterior, e `registry.rollback(path, mercado)` reativa o anterior. Nenhum registro é apagado.
 
+**O que o rollback restaura:** a lista de variáveis gravada com o modelo, que a inferência diária passa a usar. Algoritmos e hiperparâmetros vêm do código; para voltar esses também, é preciso reverter o commit. Se uma variável gravada não existir mais no código, o mercado volta ao método atual e o motivo aparece em `skipped_markets`.
+
 ## No board (produção)
 
 `python scripts/ml_predict.py` (também chamado por `scripts/update_daily.py`) roda, para cada mercado **em produção no registro**, a mesma política validada: treina todos os algoritmos com o histórico até a véspera, escolhe pelas últimas 8 000 linhas, ajusta ali a distribuição e a calibração, e projeta os jogadores dos jogos do dia. O resultado vai para o estado do banco (`ml_projections:<dia>`): média, intervalo de 10 a 90% e P(over) calibrada para cada linha de meio ponto.

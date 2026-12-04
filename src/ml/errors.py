@@ -16,7 +16,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .registry import cluster_bootstrap
+from .registry import bootstrap_means, cluster_bootstrap
 
 MIN_ROWS = 300
 MIN_GAMES = 50
@@ -102,10 +102,7 @@ def benjamini_hochberg(p_values: np.ndarray) -> np.ndarray:
 
 def _p_value(diff: np.ndarray, clusters: np.ndarray, draws: int = 2000, seed: int = 11) -> float:
     """Bilateral, por bootstrap de jogos: com que frequência o sinal da média inverte."""
-    frame = pd.DataFrame({"d": diff, "c": clusters}).groupby("c")["d"].agg(["sum", "count"])
-    sums, counts = frame["sum"].to_numpy(), frame["count"].to_numpy()
-    picks = np.random.default_rng(seed).integers(0, len(sums), size=(draws, len(sums)))
-    means = sums[picks].sum(axis=1) / counts[picks].sum(axis=1)
+    means = bootstrap_means(diff, clusters, draws, seed)
     share = min(np.mean(means <= 0), np.mean(means >= 0))
     return float(min(1.0, 2 * max(share, 1 / draws)))
 

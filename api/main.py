@@ -37,7 +37,7 @@ from src.logging_setup import configure_logging
 from src.provider_settings import load_api_keys
 
 from .ml import router as ml_router
-from .schemas import BetIn, BetPatch, ParlayIn, ParlayOut
+from .schemas import BetIn, BetPatch, ParlayIn, ParlayOut, clean
 
 configure_logging()
 app = FastAPI(
@@ -76,21 +76,6 @@ def tracker_path() -> Path:
     return Path(os.environ.get("NBA_TRACKER_PATH") or data_path("bet_tracker.sqlite"))
 
 
-def clean(value: Any) -> Any:
-    """JSON seguro: NaN/inf viram null, tipos do NumPy/pandas viram nativos."""
-    if isinstance(value, dict):
-        return {str(k): clean(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [clean(v) for v in value]
-    if isinstance(value, np.generic):
-        value = value.item()
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, pd.Timestamp):
-        return value.isoformat()
-    return value
-
-
 def _parse_day(day: str | None) -> date | None:
     if day is None:
         return None
@@ -112,8 +97,7 @@ def get_board(day: date | None = None, refresh: bool = False) -> dict:
 
 
 def _find_card(card_id: str) -> dict:
-    day = date.fromisoformat(card_id.split(":", 1)[0])
-    board = get_board(day)
+    board = get_board(_parse_day(card_id.split(":", 1)[0]))
     for card in board["cards"] + board["readings"]:
         if card["id"] == card_id:
             return card

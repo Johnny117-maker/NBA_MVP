@@ -23,7 +23,7 @@ from ..entity_ids import normalized_name
 from ..live_types import LiveGame
 from . import calibration as cal
 from .features import build_features, production_features
-from .models import LEARNERS, feature_columns, fit_predict
+from .models import LEARNERS, fit_predict
 from .registry import production_model
 from .walkforward import VALIDATION_ROWS
 
@@ -157,7 +157,13 @@ def project_day(
 ) -> dict:
     """Projeções do dia por (id NBA, mercado) e um relatório do que ficou de fora e por quê."""
     approved = {m: model for m in markets if (model := production_model(registry_path, m))}
-    report: dict = {"day": day.isoformat(), "markets": {}, "players": {}, "skipped_games": {}}
+    report: dict = {
+        "day": day.isoformat(),
+        "markets": {},
+        "players": {},
+        "skipped_games": {},
+        "skipped_markets": {},
+    }
     if not approved or not games or boxes.empty:
         report["reason"] = "Nenhum modelo aprovado" if not approved else "Sem jogos ou sem histórico"
         return report
@@ -189,13 +195,21 @@ def project_day(
         targets = upcoming.loc[upcoming[f"cur_ok_{market}"].astype(bool) & upcoming["player_id"].isin(links)]
         if len(rows) < VALIDATION_ROWS * 3 or targets.empty:
             continue
-        policy = _fit_policy(rows, targets, feature_columns(features, market), market)
+        # Variáveis: as do modelo em produção (o rollback as restaura). Algoritmos e parâmetros: do código.
+        columns = list(model["features"])
+        if missing := sorted(set(columns) - set(frame.columns)):
+            report["skipped_markets"][market] = (
+                "Variáveis do modelo não existem mais no código: " + ", ".join(missing)
+            )
+            continue
+        policy = _fit_policy(rows, targets, columns, market)
         report["markets"][market] = {
             "model_id": model["id"],
             "version": model["version"],
             "selected": policy["selected"],
             "distribution": policy["distribution"],
             "calibrator": policy["calibrator"],
+            "features": columns,
             "validation_mae": policy["validation_mae"],
             "train_period": policy["train_period"],
             "test": {
@@ -232,7 +246,10 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
     from . import ml_dir
     from .dataset import download_player_boxes, load_player_boxes
 
+    registry_path = ml_dir() / "registry.sqlite"
     games = read_live_games(db_path, day.isoformat())
+    if not any(production_model(registry_path, market) for market in PROP_MARKETS):
+        games = []  # sem modelo aprovado (ex.: runner do GitHub, sem data/ml): nada a baixar nem treinar
     if download and games:
         season = espn_season(games[0])
         download_player_boxes(db_path, first_year=season, last_year=season)
@@ -241,7 +258,7 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
         load_context(db_path)["history"],
         games,
         day,
-        ml_dir() / "registry.sqlite",
+        registry_path,
         PROP_MARKETS,
     )
     set_state(db_path, STATE_PREFIX + day.isoformat(), report)

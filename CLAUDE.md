@@ -17,7 +17,7 @@ só liga as regras do projeto às skills dele; não há sistema paralelo.
 | Lint | `.venv/Scripts/python -m ruff check .` | não medido isoladamente |
 | Tipos | `.venv/Scripts/python -m mypy src api pages app.py desktop_launcher.py scripts` | não medido isoladamente |
 | Testes relevantes | `.venv/Scripts/python -m pytest -q tests/<arquivo>.py` | board/API/ML: 72 testes em ~90 s |
-| Suíte completa | `.venv/Scripts/python -m pytest -q` | 646 testes em ~11 min |
+| Suíte completa | `.venv/Scripts/python -m pytest -q` | 668 testes em 5 min 08 s (2026-12-04, máquina livre; 11 min com o treino do motor rodando junto) |
 | Web | em `web/`: `npx tsc --noEmit` e `npx eslint src` | não medido isoladamente |
 
 - Rode os testes dos arquivos afetados; a suíte completa antes de commitar mudanças grandes ou compartilhadas.

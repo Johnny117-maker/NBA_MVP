@@ -13,6 +13,8 @@ from fastapi import APIRouter
 from src.ml import calibration as cal
 from src.ml import errors, ml_dir, registry, tracking
 
+from .schemas import clean
+
 router = APIRouter(prefix="/api/ml")
 _cache: dict[str, tuple[tuple, Any]] = {}
 
@@ -27,20 +29,6 @@ def _cached(name: str, key: tuple, build):
         cached = (key, build())
         _cache[name] = cached
     return cached[1]
-
-
-def _clean(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {str(k): _clean(v) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return [_clean(v) for v in value]
-    if isinstance(value, np.generic):
-        value = value.item()
-    if isinstance(value, float) and not np.isfinite(value):
-        return None
-    if isinstance(value, pd.Timestamp):
-        return value.date().isoformat()
-    return value
 
 
 def _rows() -> pd.DataFrame:
@@ -195,7 +183,7 @@ def _prospective() -> dict:
 def performance() -> dict:
     key = (_mtime(ml_dir() / "report.json"), _mtime(ml_dir() / "registry.sqlite"))
     result = _cached("performance", key, _performance)
-    return _clean(result | {"prospective": _prospective()})
+    return clean(result | {"prospective": _prospective()})
 
 
 @router.get("/errors")
@@ -204,7 +192,7 @@ def error_intelligence() -> dict:
     if not path.exists():
         return {"available": False, "reason": "Nenhum experimento rodado. Execute scripts/ml_train.py."}
     result = _cached("errors", (_mtime(path),), lambda: errors.analyze(_rows()))
-    return _clean(
+    return clean(
         {
             "available": True,
             "thresholds": {

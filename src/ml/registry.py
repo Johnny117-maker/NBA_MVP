@@ -70,15 +70,17 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def cluster_bootstrap(
-    diff: np.ndarray, clusters: np.ndarray, draws: int = 1000, seed: int = 7
-) -> list[float]:
-    """IC 95% da diferença média, reamostrando jogos inteiros (linhas do mesmo jogo são dependentes)."""
+def bootstrap_means(diff: np.ndarray, clusters: np.ndarray, draws: int = 1000, seed: int = 7) -> np.ndarray:
+    """Médias reamostrando jogos inteiros (linhas do mesmo jogo são dependentes)."""
     frame = pd.DataFrame({"d": diff, "c": clusters}).groupby("c")["d"].agg(["sum", "count"])
     sums, counts = frame["sum"].to_numpy(), frame["count"].to_numpy()
-    rng = np.random.default_rng(seed)
-    picks = rng.integers(0, len(sums), size=(draws, len(sums)))
-    means = sums[picks].sum(axis=1) / counts[picks].sum(axis=1)
+    picks = np.random.default_rng(seed).integers(0, len(sums), size=(draws, len(sums)))
+    return sums[picks].sum(axis=1) / counts[picks].sum(axis=1)
+
+
+def cluster_bootstrap(diff: np.ndarray, clusters: np.ndarray) -> list[float]:
+    """IC 95% da diferença média, por bootstrap de jogos."""
+    means = bootstrap_means(diff, clusters)
     return [float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))]
 
 

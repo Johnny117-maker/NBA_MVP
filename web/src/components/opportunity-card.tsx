@@ -130,7 +130,7 @@ export function OpportunityCard({ card, compact = false }: { card: Card; compact
         <Metric
           label="Prob. estimada"
           value={pct(card.probability)}
-          hint={card.calibrated ? `Calibrada. Bruta do modelo: ${pct(card.raw_probability)}` : "Sem calibração disponível"}
+          hint={card.model?.source === "ml" ? "Calibrada na validação do modelo aprendido" : card.calibrated ? `Calibrada. Bruta do modelo: ${pct(card.raw_probability)}` : "Sem calibração disponível"}
         />
         <Metric label="Prob. implícita" value={pct(card.implied_probability)} hint="1 ÷ odd (inclui a margem da casa)" />
         <Metric label="Edge" value={pp(card.edge)} tone={card.edge === null ? undefined : card.edge > 0 ? "positive" : "negative"} />

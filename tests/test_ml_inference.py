@@ -173,3 +173,48 @@ def test_estado_guarda_so_o_dia_atual(tmp_path, monkeypatch):
     assert get_state(db, "ml_projections:2026-12-01") is None
     assert get_state(db, "ml_projections:2026-12-02") is not None
     assert get_state(db, "odds_board:2026-12-01") == []  # outras chaves ficam
+
+
+def test_rollback_restaura_as_variaveis_do_modelo(tmp_path, small_policy, monkeypatch):
+    boxes = _boxes(games=60, seed=2)
+    day = (boxes["game_date"].max() + pd.Timedelta(days=2)).date()
+    path = tmp_path / "registry.sqlite"
+    used = []
+    real_fit = inference._fit_policy
+    monkeypatch.setattr(
+        inference, "_fit_policy", lambda r, f, cols, m: used.append(cols) or real_fit(r, f, cols, m)
+    )
+    for features in (["pts_mean10", "minutes_5"], ["pts_mean3"]):  # 1º modelo, depois um 2º que o substitui
+        report, rows = _gate_rows(gain=0.10)
+        registry.register_experiment(path, _payload(report | {"features": features}), rows)
+    args = (boxes, _nba_history(boxes), [_game(day.isoformat())], day, path, ["pts"])
+    inference.project_day(*args)
+    registry.rollback(path, "pts")
+    report = inference.project_day(*args)
+    assert used == [["pts_mean3"], ["pts_mean10", "minutes_5"]]
+    assert report["markets"]["pts"]["features"] == ["pts_mean10", "minutes_5"]
+
+
+def test_variavel_que_sumiu_do_codigo_pula_o_mercado(tmp_path, small_policy):
+    boxes = _boxes(games=60, seed=2)
+    day = (boxes["game_date"].max() + pd.Timedelta(days=2)).date()
+    path = tmp_path / "registry.sqlite"
+    report, rows = _gate_rows(gain=0.10)
+    registry.register_experiment(path, _payload(report | {"features": ["variavel_antiga"]}), rows)
+    result = inference.project_day(boxes, _nba_history(boxes), [_game(day.isoformat())], day, path, ["pts"])
+    assert not result["players"] and "variavel_antiga" in result["skipped_markets"]["pts"]
+
+
+def test_sem_modelo_aprovado_nao_baixa_nada(tmp_path, monkeypatch):
+    from datetime import date
+
+    def must_not_download(*_args, **_kwargs):
+        raise AssertionError("baixou o histórico sem modelo aprovado")
+
+    monkeypatch.setenv("NBA_ML_DIR", str(tmp_path / "ml"))
+    monkeypatch.setattr("src.live_store.read_live_games", lambda *_: [_game("2026-12-02")])
+    monkeypatch.setattr("src.ml.dataset.download_player_boxes", must_not_download)
+    monkeypatch.setattr("src.ml.dataset.load_player_boxes", lambda *_: pd.DataFrame())
+    monkeypatch.setattr("src.betting.service.load_context", lambda *_: {"history": pd.DataFrame()})
+    result = inference.run_projections(tmp_path / "nba.db", date(2026, 12, 2))
+    assert result["reason"] == "Nenhum modelo aprovado"
