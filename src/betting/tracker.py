@@ -11,10 +11,11 @@ Também guarda as consultas de odds (`odds_snapshots`) para detectar mudança de
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -126,7 +127,7 @@ def _outcome(value: float, line: float | None, side: str) -> str:
     return "ganha" if won else "perdida"
 
 
-def _player_result(bet: sqlite3.Row, history: pd.DataFrame) -> tuple[str, float | None] | None:
+def _player_result(bet: Mapping[str, Any], history: pd.DataFrame) -> tuple[str, float | None] | None:
     rows = history.loc[
         history["player_id"].eq(bet["player_id"])
         & history["game_date"].dt.date.astype(str).eq(bet["game_date"])
@@ -137,7 +138,7 @@ def _player_result(bet: sqlite3.Row, history: pd.DataFrame) -> tuple[str, float 
     return _outcome(value, bet["line"], bet["side"]), value
 
 
-def _game_result(bet: sqlite3.Row, team_games: pd.DataFrame) -> tuple[str, float] | None:
+def _game_result(bet: Mapping[str, Any], team_games: pd.DataFrame) -> tuple[str, float] | None:
     rows = team_games.loc[
         team_games["team"].eq(bet["team"]) & team_games["game_date"].dt.date.astype(str).eq(bet["game_date"])
     ]

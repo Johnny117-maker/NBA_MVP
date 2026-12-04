@@ -121,6 +121,16 @@ def run_daily_update(
         # Comparar palpites antigos é secundário: não deve derrubar a atualização dos jogos.
         resolved = 0
 
+    try:
+        from .ml.tracking import settle_from_database
+
+        report["predictions_settled"] = settle_from_database(
+            db_path, utc_now().astimezone(EASTERN).date().isoformat()
+        )
+    except (sqlite3.Error, OSError, ValueError, KeyError):
+        # Idem: a memória de previsões é liquidada de novo na próxima execução.
+        report["predictions_settled"] = 0
+
     report["status"] = (
         "source_unavailable"
         if not reached_source

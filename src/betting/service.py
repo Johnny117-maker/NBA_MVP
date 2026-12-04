@@ -7,7 +7,9 @@ acima de "Sem vantagem estatística".
 
 from __future__ import annotations
 
+import logging
 import math
+import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 
@@ -33,6 +35,8 @@ from .markets import (
 from .odds import edge, expected_value, implied_probability, no_vig_probabilities
 from .team_ratings import head_to_head, rest_days, team_game_table, team_summary
 from .tracker import line_movements
+
+logger = logging.getLogger(__name__)
 
 READING_MARKETS = ("pts", "reb", "ast", "pra", "fg3m")
 MAX_READINGS = 12
@@ -329,6 +333,37 @@ def _cv(prior: dict) -> float:
     return math.sqrt(1 / max(prior["mean"], 1e-6) + 1 / prior["shape"])
 
 
+def _record(tracker_path: str | Path, cards: list[dict], day: date, calibration: dict | None) -> None:
+    """Memória de previsões: todas as cotadas e todas as leituras, antes do filtro de exibição."""
+    from ..ml.tracking import predictions_path, record_predictions
+
+    versions = {
+        "player": (
+            f"calib-{calibration['start']}-{calibration['end']}-a{calibration['intercept']:.3f}"
+            f"-b{calibration['slope']:.3f}"
+            if calibration
+            else "sem-calibracao"
+        ),
+        "game": f"treino-antes-de-{day.isoformat()}",
+    }
+    try:
+        record_predictions(predictions_path(tracker_path), cards, day.isoformat(), versions)
+    except sqlite3.Error:
+        logger.warning("Falha ao gravar a memória de previsões", exc_info=True)
+
+
+def _settle(tracker_path: str | Path, history: pd.DataFrame, table: pd.DataFrame, day: date) -> None:
+    from ..ml.tracking import predictions_path, settle_predictions
+
+    path = predictions_path(tracker_path)
+    if not path.exists() or history.empty:
+        return
+    try:
+        settle_predictions(path, history, table, day.isoformat())
+    except sqlite3.Error:
+        logger.warning("Falha ao liquidar a memória de previsões", exc_info=True)
+
+
 def build_board(
     db_path: str | Path,
     tracker_path: str | Path,
@@ -341,6 +376,7 @@ def build_board(
     history, table = context["history"], context["team_table"]
     games = read_live_games(db_path, day.isoformat())
     day_ts = pd.Timestamp(day)
+    _settle(tracker_path, history, table, day)
 
     injury_rows, injury_state = injury_snapshot(db_path)
     bulletin_ok = bulletin_usable(injury_state)
@@ -498,6 +534,7 @@ def build_board(
     # Leituras sem odd: as de maior confiança estatística e maior afastamento da linha de referência.
     conf_rank = {"Alta": 0, "Média": 1, "Baixa": 2}
     readings.sort(key=lambda c: (conf_rank[c["confidence"]], -abs(c["probability"] - 0.5)))
+    _record(tracker_path, cards + readings, day, calibration)
     readings = [
         c
         for c in readings
