@@ -35,6 +35,7 @@ from src.live_store import set_state
 from src.logging_setup import configure_logging
 from src.provider_settings import load_api_keys
 
+from .ml import router as ml_router
 from .schemas import BetIn, BetPatch, ParlayIn, ParlayOut
 
 configure_logging()
@@ -53,6 +54,7 @@ app.add_middleware(
 
 BOARD_TTL_SECONDS = 120
 _board_lock = threading.Lock()
+app.include_router(ml_router)
 _board_cache: dict[str, tuple[float, dict]] = {}
 _report_cache: dict[tuple, Any] = {}
 

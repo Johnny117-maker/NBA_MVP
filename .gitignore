@@ -68,3 +68,6 @@ reports/validation/
 # Diagnósticos gerados localmente
 diagnostico_*.txt
 coverage.xml
+
+# Artefatos do motor de aprendizado (gerados por scripts/ml_train.py)
+data/ml/

@@ -3,6 +3,7 @@
 import {
   Activity,
   BarChart3,
+  Brain,
   CalendarDays,
   Gauge,
   Layers,
@@ -32,6 +33,7 @@ export const NAV = [
   { href: "/jogadores", label: "Player Explorer", icon: Search },
   { href: "/times", label: "Team Analytics", icon: Shield },
   { href: "/modelos", label: "Model Performance", icon: Gauge },
+  { href: "/erros", label: "Error Intelligence", icon: Brain },
   { href: "/tracker", label: "Bet Tracker", icon: NotebookPen },
 ] as const;
 

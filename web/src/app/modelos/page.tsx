@@ -3,6 +3,7 @@
 import { CartesianGrid, Line, ReferenceLine, ResponsiveContainer, Scatter, ComposedChart, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Disclaimer, ErrorState, LoadingGrid, PageHeader, Section, StatTile } from "@/components/common";
+import { MlCenter } from "@/components/ml-center";
 import { useApi } from "@/lib/api";
 import { num, pct, shortDate } from "@/lib/format";
 
@@ -49,7 +50,13 @@ export default function ModelsPage() {
 
   return (
     <>
-      <PageHeader eyebrow="Model Performance" title="Os modelos acertam o quanto dizem?" description="Calibração e erro medidos fora da amostra: cada previsão usa só jogos anteriores à partida." />
+      <PageHeader
+        eyebrow="Model Performance Center"
+        title="Os modelos acertam o quanto dizem?"
+        description="Walk-forward em 4 temporadas: treino só com o passado, escolha na validação, nota no teste. Um modelo só entra em produção se vencer o método atual com evidência."
+      />
+      <MlCenter />
+      <h2 className="border-t border-border pt-6 text-lg font-semibold">Modelos da plataforma hoje</h2>
       {perf.error && <ErrorState error={perf.error} onRetry={perf.reload} />}
       {perf.loading && !d && <LoadingGrid rows={4} className="xl:grid-cols-4" />}
       {d && (

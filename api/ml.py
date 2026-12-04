@@ -1,0 +1,214 @@
+"""Rotas do motor de aprendizado: Model Performance Center e Prediction Error Intelligence."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from fastapi import APIRouter
+
+from src.app_paths import data_path
+from src.ml import calibration as cal
+from src.ml import errors, registry, tracking
+
+router = APIRouter(prefix="/api/ml")
+_cache: dict[str, tuple[tuple, Any]] = {}
+
+
+def ml_dir() -> Path:
+    return Path(os.environ.get("NBA_ML_DIR") or data_path("ml"))
+
+
+def _mtime(path: Path) -> int:
+    return path.stat().st_mtime_ns if path.exists() else 0
+
+
+def _cached(name: str, key: tuple, build):
+    if name not in _cache or _cache[name][0] != key:
+        _cache[name] = (key, build())
+    return _cache[name][1]
+
+
+def _clean(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(k): _clean(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_clean(v) for v in value]
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.date().isoformat()
+    return value
+
+
+def _rows() -> pd.DataFrame:
+    path = ml_dir() / "test_predictions.parquet"
+    return pd.read_parquet(path) if path.exists() else pd.DataFrame()
+
+
+def _market_summary(report: dict, rows: pd.DataFrame) -> dict:
+    folds = report["folds"]
+    models = list(folds[0]["test"]) if folds else []
+    pooled = {}
+    for name in models:
+        n = sum(f["test"][name]["n"] for f in folds)
+        pooled[name] = {
+            "n": n,
+            "mae": sum(f["test"][name]["mae"] * f["test"][name]["n"] for f in folds) / n,
+            "rmse": float(
+                np.sqrt(sum(f["test"][name]["rmse"] ** 2 * f["test"][name]["n"] for f in folds) / n)
+            ),
+            "bias": sum(f["test"][name]["bias"] * f["test"][name]["n"] for f in folds) / n,
+        }
+    data = rows.loc[rows["market"].eq(report["market"])] if not rows.empty else rows
+    extra: dict = {}
+    if not data.empty:
+        y = data["over"].to_numpy()
+        extra["reliability"] = {
+            name: cal.reliability(data[f"p_{name}"].to_numpy(), y)
+            for name in ("selected", "metodo_atual", "ensemble")
+            if f"p_{name}" in data
+        }
+        residual_c = (data["pred_selected"] - data["actual"]).to_numpy()
+        residual_a = (data["pred_metodo_atual"] - data["actual"]).to_numpy()
+        edges = np.linspace(-15, 15, 31) if report["market"] in {"pts", "pra"} else np.linspace(-6, 6, 25)
+        extra["error_distribution"] = [
+            {"bin": float((lo + hi) / 2), "candidate": int(c), "current": int(a)}
+            for lo, hi, c, a in zip(
+                edges[:-1],
+                edges[1:],
+                np.histogram(residual_c, edges)[0],
+                np.histogram(residual_a, edges)[0],
+                strict=True,
+            )
+        ]
+        sample = data.sample(min(400, len(data)), random_state=1)
+        extra["scatter"] = [
+            {"predicted": float(p), "actual": float(a)}
+            for p, a in zip(sample["pred_selected"], sample["actual"], strict=True)
+        ]
+    return {
+        "market": report["market"],
+        "folds": [
+            {
+                k: f[k]
+                for k in (
+                    "fold",
+                    "train_rows",
+                    "train_period",
+                    "validation_period",
+                    "test_period",
+                    "selected",
+                    "ensemble_weights",
+                    "test",
+                    "validation_mae",
+                )
+            }
+            | {
+                "probability": {
+                    name: {k: v for k, v in item.items() if k != "reliability"}
+                    for name, item in f["probability"].items()
+                }
+            }
+            for f in folds
+        ],
+        "pooled": pooled,
+        **extra,
+    }
+
+
+def _performance() -> dict:
+    report_path = ml_dir() / "report.json"
+    if not report_path.exists():
+        return {"available": False, "reason": "Nenhum experimento rodado. Execute scripts/ml_train.py."}
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    rows = _rows()
+    status = registry.model_status(ml_dir() / "registry.sqlite")
+    models = []
+    if not status.empty:
+        with registry.connect(ml_dir() / "registry.sqlite") as connection:
+            gates = {
+                r["id"]: json.loads(r["gates"])
+                for r in connection.execute("SELECT id, gates FROM models").fetchall()
+            }
+        for row in status.sort_values("id", ascending=False).to_dict("records"):
+            models.append(row | {"gates": gates.get(row["model_id"])})
+    return {
+        "available": True,
+        "created_at": report["created_at"],
+        "data": report["data"],
+        "features": report["features"],
+        "folds": report["folds"],
+        "markets": [_market_summary(m, rows) for m in report["markets"] if m["folds"]],
+        "models": models,
+        "timeline": errors._timeline(rows, "pred_selected") if not rows.empty else [],
+    }
+
+
+def _prospective() -> dict:
+    """Desempenho real das previsões registradas antes dos jogos (memória de previsões)."""
+    frame = tracking.load_predictions(tracking.predictions_path())
+    if frame.empty:
+        return {"recorded": 0, "settled": 0, "markets": []}
+    settled = frame.loc[frame["status"].eq("liquidada")]
+    markets = []
+    for market, data in settled.groupby("market"):
+        decided = data.loc[data["outcome"].isin(["WIN", "LOSS"])]
+        y = decided["outcome"].eq("WIN").to_numpy(float)
+        priced = decided.loc[decided["odds"].notna()]
+        profit = np.where(priced["outcome"].eq("WIN"), priced["odds"] - 1, -1.0)
+        markets.append(
+            {
+                "market": market,
+                "settled": int(len(data)),
+                "decided": int(len(decided)),
+                "mae": float(data["abs_error"].mean()) if data["abs_error"].notna().any() else None,
+                "hit_rate": float(y.mean()) if len(y) else None,
+                "mean_probability": float(decided["probability"].mean()) if len(y) else None,
+                "brier": cal.brier(decided["probability"].to_numpy(), y) if len(y) else None,
+                "priced": int(len(priced)),
+                "roi_flat": float(profit.mean()) if len(priced) else None,
+            }
+        )
+    return {
+        "recorded": int(len(frame)),
+        "settled": int(len(settled)),
+        "first_day": frame["game_date"].min(),
+        "last_day": frame["game_date"].max(),
+        "markets": markets,
+        "note": "ROI de 1 unidade por previsão cotada. Com poucas centenas de resultados, "
+        "é dominado pela sorte.",
+    }
+
+
+@router.get("/performance")
+def performance() -> dict:
+    key = (_mtime(ml_dir() / "report.json"), _mtime(ml_dir() / "registry.sqlite"))
+    result = _cached("performance", key, _performance)
+    return _clean(result | {"prospective": _prospective()})
+
+
+@router.get("/errors")
+def error_intelligence() -> dict:
+    path = ml_dir() / "test_predictions.parquet"
+    if not path.exists():
+        return {"available": False, "reason": "Nenhum experimento rodado. Execute scripts/ml_train.py."}
+    result = _cached("errors", (_mtime(path),), lambda: errors.analyze(_rows()))
+    return _clean(
+        {
+            "available": True,
+            "thresholds": {
+                "min_rows": errors.MIN_ROWS,
+                "min_games": errors.MIN_GAMES,
+                "min_effect": errors.MIN_EFFECT,
+                "alpha": errors.ALPHA,
+            },
+        }
+        | result
+    )

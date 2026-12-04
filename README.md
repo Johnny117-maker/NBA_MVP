@@ -102,6 +102,7 @@ Os dados ficam em `data/` (banco SQLite `data/nba.db`, que **não** é versionad
 | `python scripts/collect_history.py` | Coleta de histórico de temporadas |
 | `python scripts/retrain_models.py` | Retreina os modelos; `make retrain` |
 | `python scripts/audit_models.py` | Auditoria de modelos contra jogos ainda não vistos |
+| `python scripts/ml_train.py` | Motor de aprendizado: walk-forward, critérios de promoção e registro de modelos ([docs/ML_MOTOR.md](docs/ML_MOTOR.md)) |
 
 ## Testes e qualidade
 
@@ -130,6 +131,7 @@ fontes a revisar em [docs/TERMOS_DE_USO_DAS_FONTES.md](docs/TERMOS_DE_USO_DAS_FO
 - [Guia detalhado](docs/GUIA_DETALHADO.md): funcionalidades, páginas e funcionamento interno.
 - [Histórico de mudanças](CHANGELOG.md): versões e correções.
 - [docs/](docs/): documentos técnicos de cada modelo e processo.
+- [Motor de aprendizado](docs/ML_MOTOR.md): memória de previsões, validação walk-forward, promoção e análise de erros.
 - [Executável para Windows](docs/EXECUTAVEL_WINDOWS.md): geração e uso do pacote `.exe`.
 - [Plano de melhorias](PLANO_DE_MELHORIAS.md): tarefas de organização e qualidade.
 - [Arquitetura de publicação gratuita](ARQUITETURA_PUBLICACAO_GRATUITA.md): app online, pacote de dados e checklist.
