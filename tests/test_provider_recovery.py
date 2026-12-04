@@ -153,3 +153,57 @@ def test_jogo_encerrado_sem_box_score_e_consultado_de_novo(tmp_path, monkeypatch
     result = SeasonSync(path).run_once(date(2026, 12, 4))
     assert "2026-12-02" in result["result_days_checked"] and "2026-12-02" in days
     assert "2026-12-01" not in result["result_days_checked"]
+
+
+def _nba_logs(day: str, home_pts: int = 4, minutes: int = 48) -> pd.DataFrame:
+    """Log do stats.nba.com: 5 jogadores por time, estatísticas coerentes (2 cestas, 1+1 rebotes)."""
+    rows = []
+    for team, home, pts in (("BOS", True, home_pts), ("NYK", False, 2)):
+        for i in range(5):
+            fgm = pts // 2 if i == 0 else 1
+            rows.append(dict(game_id="0022600999", game_date=pd.Timestamp(day), season="2026-27",
+                             player_id=(100 if home else 200) + i, player_name=f"{team} {i}", team=team,
+                             opponent="NYK" if home else "BOS", is_home=home, minutes=minutes,
+                             pts=2 * fgm, oreb=1, dreb=1, reb=2, ast=0, stl=0, blk=0, tov=0, pf=0,
+                             fgm=fgm, fga=fgm + 1, fg3m=0, fg3a=0, ftm=0, fta=0))  # fmt: skip
+    return pd.DataFrame(rows)
+
+
+def test_finals_do_nba_api_passam_na_validacao_e_inferem_prorrogacao():
+    from src.live_store import validate_final
+    from src.nba_client import finals_from_logs
+
+    (game,) = finals_from_logs(_nba_logs("2026-12-02"), {"2026-12-02"}, "agora")
+    validate_final(game)
+    assert (game.home, game.away, game.home_score, game.away_score, game.period) == ("BOS", "NYK", 12, 10, 4)
+    (overtime,) = finals_from_logs(_nba_logs("2026-12-02", minutes=53), {"2026-12-02"}, "agora")
+    assert overtime.period == 5  # 265 minutos por time: uma prorrogação
+    assert finals_from_logs(_nba_logs("2026-12-02"), {"2026-12-03"}, "agora") == []
+
+
+def test_monitor_completa_pelo_nba_api_o_que_a_espn_nao_trouxe(tmp_path, monkeypatch):
+    import sqlite3
+
+    from src.live_store import save_live_games
+
+    path = tmp_path / "nba.db"
+    now = datetime(2026, 12, 4, 17, tzinfo=UTC)
+    set_state(path, "archive_next", now.timestamp() + 3600)
+    monkeypatch.setattr("src.season_sync.utc_now", lambda: now)
+    monkeypatch.setattr("src.analysis_archive.run_daily_analysis", lambda _: {})
+    final = LiveGame("g2", "ESPN", "2026-12-02", "2026-27", "BOS", "NYK", "final", "x")
+    save_live_games(path, [final])
+    # A ESPN tem o placar, mas não o box score (o caso real de 02/12).
+    espn = lambda client, day, provider: [final] if day.isoformat() == final.day else []  # noqa: E731
+    monkeypatch.setattr("src.season_sync.fetch_public_live", espn)
+    calls = []
+    monkeypatch.setattr(
+        "src.nba_client.fetch_player_season_logs", lambda *a, **k: calls.append(1) or _nba_logs("2026-12-02")
+    )
+    first = SeasonSync(path).run_once(date(2026, 12, 4))
+    assert first["changed_games"] == 1 and len(calls) == 1
+    with sqlite3.connect(path) as connection:
+        stored = pd.read_sql_query("SELECT team, pts FROM player_game_stats", connection)
+    assert set(stored["team"]) == {"BOS", "NYK"} and stored["pts"].sum() == 22
+    SeasonSync(path).run_once(date(2026, 12, 4))
+    assert len(calls) == 1  # já gravado: não consulta de novo

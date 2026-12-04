@@ -11,6 +11,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
+import requests
 
 from .live_providers import ApiKeys, FeedClient, ProviderError, fetch_public_live, team_code
 from .live_store import (
@@ -207,6 +208,46 @@ class SeasonSync:
         finally:
             release_lease(self.db_path, self.owner)
 
+    def _fill_from_nba_stats(self, days: list[date], now, status: dict, rejected: list) -> int:
+        """Jogos encerrados ainda sem estatísticas no banco: busca no stats.nba.com (nba_api).
+
+        Uma consulta (a temporada inteira) no máximo a cada 10 minutos, e só quando falta algo.
+        """
+        import sqlite3
+
+        missing = set()
+        with sqlite3.connect(self.db_path, timeout=15) as connection:
+            for selected in days:
+                stored = {
+                    row[0]
+                    for row in connection.execute(
+                        "SELECT DISTINCT team FROM player_game_stats WHERE date(game_date)=?",
+                        (selected.isoformat(),),
+                    )
+                }
+                finals = read_live_games(self.db_path, selected.isoformat())
+                if any(g.state == "final" and not g.archive and g.home not in stored for g in finals):
+                    missing.add(selected.isoformat())
+        if not missing or now.timestamp() < get_state(self.db_path, "cooldown:NBA stats", 0):
+            return 0
+        set_state(self.db_path, "cooldown:NBA stats", now.timestamp() + 600)
+        from .nba_client import fetch_player_season_logs, finals_from_logs
+
+        try:
+            logs = fetch_player_season_logs(current_season(max(days)), timeout=30)
+        # nba_api: rede bloqueada, HTTP de erro ou formato novo; a ESPN continua valendo.
+        except (requests.RequestException, ValueError, KeyError) as error:
+            status["errors"].append(f"NBA stats: {type(error).__name__}")
+            return 0
+        changed = 0
+        names = player_identity_index(self.db_path)
+        for game in finals_from_logs(logs, missing, now.isoformat()):
+            try:
+                changed += int(persist_final(self.db_path, game, self.crosswalk, names))
+            except ValueError as error:
+                rejected.append(f"NBA {game.external_id}: {error}")
+        return changed
+
     def _run_locked(self, day: date) -> dict:
         init_db(self.db_path)
         now = utc_now()
@@ -307,6 +348,7 @@ class SeasonSync:
                     status["errors"].append(str(error))
                     set_state(self.db_path, "cooldown:" + provider, now.timestamp() + 300)
         status["live_available"] = live_ok
+        changed += self._fill_from_nba_stats(days, now, status, rejected)
         tracked = read_live_games(self.db_path, day.isoformat()) + previous
         active = any(g.state == "live" and not g.archive for g in tracked)
         approaching = any(

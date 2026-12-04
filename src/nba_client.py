@@ -242,3 +242,35 @@ def fetch_game_starters(game_id: str, timeout: int = 30) -> pd.DataFrame:
             "is_starter": player_stats["position"].str.strip() != "",
         }
     )
+
+
+def finals_from_logs(logs: pd.DataFrame, days: set[str], fetched_at: str) -> list:
+    """Jogos encerrados (LiveGame, fonte "NBA") a partir de `fetch_player_season_logs`, só dos `days`.
+
+    O placar é a soma dos pontos; a prorrogação, inferida dos minutos (o log não traz o período).
+    """
+    from .live_types import STAT_FIELDS, LiveGame, LivePlayer
+
+    rows = logs.loc[logs["game_date"].dt.date.astype(str).isin(days)]
+    games = []
+    for game_id, box in rows.groupby("game_id"):
+        home, away = box.loc[box["is_home"], "team"].unique(), box.loc[~box["is_home"], "team"].unique()
+        if len(home) != 1 or len(away) != 1:
+            continue
+        home_minutes = float(box.loc[box["is_home"], "minutes"].sum())
+        games.append(
+            LiveGame(
+                str(game_id), "NBA", box["game_date"].iloc[0].date().isoformat(), str(box["season"].iloc[0]),
+                home[0], away[0], "final", fetched_at,
+                home_score=int(box.loc[box["is_home"], "pts"].sum()),
+                away_score=int(box.loc[~box["is_home"], "pts"].sum()),
+                period=4 + max(0, round((home_minutes - 240) / 25)),
+                boxscore_at=fetched_at,
+                players=[
+                    LivePlayer(str(r.player_id), str(r.player_name), str(r.team), float(r.minutes),
+                               {stat: float(getattr(r, stat)) for stat in STAT_FIELDS})
+                    for r in box.itertuples()
+                ],
+            )
+        )  # fmt: skip
+    return games
