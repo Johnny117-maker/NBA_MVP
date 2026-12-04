@@ -90,7 +90,7 @@ class _FakeSync:
         if self.calls.count("sync") >= self.complete_on:
             _save_final_in_history(self.db, 1)
         return {
-            "archive_success_at": datetime.now(UTC).isoformat(),
+            "archive_success_at": _NOW.isoformat(),  # mesmo relógio fixo de utc_now()
             "changed_games": 1,
             "errors": [],
         }
