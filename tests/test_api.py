@@ -243,3 +243,18 @@ def test_card_usa_projecao_do_modelo_aprovado(client):
     assert over_card["expected_value"] == pytest.approx(0.61 * 1.95 - 1)
     other = next(c for c in cards if c["selection"] == "Jogador 4")  # sem projeção: método atual
     assert other["model"]["source"] == "metodo_atual"
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("post", "/api/odds/refresh"), ("post", "/api/bets/settle"), ("delete", "/api/bets/1")],
+)
+def test_escrita_vinda_de_outro_site_e_recusada(client, method, path):
+    response = getattr(client, method)(path, headers={"Origin": "https://site-qualquer.example"})
+    assert response.status_code == 403  # antes executava: o CORS só bloqueia a leitura da resposta
+
+
+def test_escrita_do_proprio_site_e_sem_origem_seguem_normais(client):
+    assert client.post("/api/odds/refresh", headers={"Origin": "http://localhost:3000"}).status_code == 409
+    assert client.post("/api/odds/refresh").status_code == 409  # sem chave: indisponível, mas aceito
+    assert client.get("/api/board", headers={"Origin": "https://site-qualquer.example"}).status_code == 200

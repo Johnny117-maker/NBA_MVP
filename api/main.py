@@ -17,8 +17,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from src import store
 from src.app_paths import data_path
@@ -45,12 +46,20 @@ app = FastAPI(
     description="Projeções, probabilidades calibradas, EV e acompanhamento de palpites. "
     "Probabilidades experimentais; não é recomendação de aposta.",
 )
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=os.environ.get("NBA_WEB_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(","),
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+WEB_ORIGINS = os.environ.get("NBA_WEB_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
+app.add_middleware(CORSMiddleware, allow_origins=WEB_ORIGINS, allow_methods=["*"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def reject_foreign_writes(request: Request, call_next):
+    """O CORS só impede outro site de *ler* a resposta; um POST simples dele ainda executaria
+    (ex.: gastar créditos da The Odds API). Escritas vindas de origem não liberada são recusadas.
+    Sem `Origin` (curl, scripts, testes) o pedido não veio de um navegador em outro site."""
+    origin = request.headers.get("origin")
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and origin is not None and origin not in WEB_ORIGINS:
+        return JSONResponse({"detail": "Origem não autorizada."}, status_code=403)
+    return await call_next(request)
+
 
 BOARD_TTL_SECONDS = 120
 _board_lock = threading.Lock()

@@ -82,7 +82,7 @@ Abra http://localhost:3000.
 |---|---|---|
 | `NBA_ODDS_API_KEY` | API | Chave da The Odds API. **Sem ela, nenhuma odd é exibida**: os cards mostram “odd indisponível”, sem EV nem edge, e nenhum palpite passa de “Sem vantagem estatística”. |
 | `NBA_TRACKER_PATH` | API | Banco do Bet Tracker (padrão `data/bet_tracker.sqlite`). |
-| `NBA_WEB_ORIGINS` | API | Origens liberadas no CORS, separadas por vírgula (padrão `http://localhost:3000`). |
+| `NBA_WEB_ORIGINS` | API | Origens liberadas no CORS e as únicas aceitas em escritas (POST, PATCH, DELETE), separadas por vírgula (padrão `http://localhost:3000,http://127.0.0.1:3000`). |
 | `NEXT_PUBLIC_API_URL` | web | Endereço da API (padrão `http://localhost:8000`). |
 
 Como ler os números: a probabilidade exibida é **calibrada** com os 14 dias anteriores (Platt);
