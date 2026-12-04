@@ -48,7 +48,7 @@ python -m streamlit run app.py
 ```
 
 **Windows:** `windows\INSTALAR_DEPENDENCIAS.bat` instala as dependências e
-`windows\INICIAR_PROJETO.bat` (atalho "NBA Analytics Lab") abre o app Streamlit e, cada um na sua janela, a API (porta 8000) e o site (porta 3000), pulando o que já estiver rodando. Manualmente: crie o ambiente com
+`windows\INICIAR_PROJETO.bat` (atalho "NBA Analytics Lab") abre, cada um na sua janela, a API (porta 8000) e o site (porta 3000), pulando o que já estiver rodando, e mostra o site no navegador. O app Streamlit antigo abre com `windows\INICIAR_PROJETO.bat --streamlit`. Manualmente: crie o ambiente com
 `python -m venv .venv`, ative com `.venv\Scripts\activate` e rode os mesmos comandos pip e streamlit.
 
 Na primeira execução não há dados reais: colete-os pela página **Dados e atualizações**

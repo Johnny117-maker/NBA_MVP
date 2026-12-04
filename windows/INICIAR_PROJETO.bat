@@ -45,9 +45,6 @@ if not exist "%VENV_PY%" (
 :prepare_server
 if /i "%~1"=="--verificar" goto :verify_start
 
-powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0..\scripts\prepare_start.ps1" -ProjectRoot "%CD%" -Port 8501
-if errorlevel 1 goto :fail
-
 rem API (porta 8000) e site Next.js (porta 3000), cada um na sua janela. Pula o que ja estiver rodando.
 netstat -ano | findstr /r /c:":8000 .*LISTENING" >nul
 if errorlevel 1 (
@@ -63,6 +60,12 @@ if errorlevel 1 (
     ) else echo [AVISO] web\node_modules nao existe: rode "npm install" na pasta web para abrir o site.
 ) else echo O site ja esta rodando na porta 3000.
 echo.
+
+rem Padrao: abre o site. O Streamlit antigo so com "INICIAR_PROJETO.bat --streamlit".
+if /i not "%~1"=="--streamlit" goto :open_web
+
+powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0..\scripts\prepare_start.ps1" -ProjectRoot "%CD%" -Port 8501
+if errorlevel 1 goto :fail
 
 :run_app
 echo Iniciando o Streamlit...
@@ -83,6 +86,19 @@ if not "%APP_EXIT_CODE%"=="0" (
     pause
 )
 exit /b %APP_EXIT_CODE%
+
+:open_web
+echo Aguardando o site ficar pronto (a primeira abertura pode levar ate 1 minuto)...
+powershell.exe -NoLogo -NoProfile -Command "$end=(Get-Date).AddSeconds(120); while((Get-Date) -lt $end){ if(Get-NetTCPConnection -State Listen -LocalPort 3000 -ErrorAction SilentlyContinue){ exit 0 }; Start-Sleep -Seconds 1 }; exit 1"
+if errorlevel 1 (
+    echo [AVISO] O site nao respondeu na porta 3000. Confira a janela "NBA Analytics Lab - Site".
+    pause
+    exit /b 1
+)
+echo Abrindo http://localhost:3000 no navegador.
+echo A API e o site ficam abertos nas proprias janelas; feche-as para encerrar.
+start "" http://localhost:3000
+exit /b 0
 
 :verify_start
 powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0..\scripts\prepare_start.ps1" -ProjectRoot "%CD%" -Port 8501 -CheckOnly
