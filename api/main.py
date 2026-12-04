@@ -32,7 +32,7 @@ from src.betting.odds_feed import fetch_game_odds, fetch_prop_odds
 from src.betting.parlay import Leg, analyze_parlay
 from src.betting.team_ratings import team_summary
 from src.live_providers import FeedClient, ProviderError
-from src.live_store import set_state
+from src.live_store import get_state, set_state
 from src.logging_setup import configure_logging
 from src.provider_settings import load_api_keys
 
@@ -507,8 +507,10 @@ def refresh_odds() -> dict:
     data = get_board(day)
     quotes: list[dict] = []
     errors: list[str] = []
+    refreshed: set[str] = set()  # "game" (odds dos jogos) e game_key de cada consulta de props que deu certo
     try:
         quotes.extend(q for q in fetch_game_odds(client) if q["game_key"].startswith(day.isoformat()))
+        refreshed.add("game")
     except ProviderError as error:
         errors.append(str(error))
     for game_row in data["games"]:
@@ -516,10 +518,19 @@ def refresh_odds() -> dict:
             continue
         try:
             quotes.extend(fetch_prop_odds(client, game_row["game_key"]))
+            refreshed.add(game_row["game_key"])
         except ProviderError as error:
             errors.append(f"{game_row['away']} @ {game_row['home']}: {error}")
+    if refreshed:
+        # Consulta que falhou não apaga o que já havia: as cotações antigas desse trecho ficam.
+        key = f"odds_board:{day.isoformat()}"
+        kept = [
+            q
+            for q in get_state(db_path(), key, []) or []
+            if ("game" if q["kind"] == "game" else q["game_key"]) not in refreshed
+        ]
+        set_state(db_path(), key, kept + quotes)
     if quotes:
-        set_state(db_path(), f"odds_board:{day.isoformat()}", quotes)
         tracker.save_odds_snapshot(tracker_path(), quotes)
     get_board(day, refresh=True)
     return {"quotes": len(quotes), "errors": errors}

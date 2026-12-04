@@ -229,11 +229,26 @@ def test_jogo_de_amanha_nao_vira_card_hoje(client):
 
 def test_card_usa_projecao_do_modelo_aprovado(client):
     over = [0.99] * 17 + [0.61] + [0.2] * 20  # índice 17 = linha 17,5
-    set_state(main.db_path(), f"{service.ML_STATE_PREFIX}{TODAY.isoformat()}", {
-        "players": {"1|pts": {"mean": 19.0, "low": 12.0, "high": 26.0, "over": over}},
-        "markets": {"pts": {"version": "pts-teste", "selected": "xgboost", "test": {
-            "improvement": 0.021, "test_rows": 60129, "fold_wins": 9, "folds": 9, "ece": 0.013}}},
-    })  # fmt: skip
+    set_state(
+        main.db_path(),
+        f"{service.ML_STATE_PREFIX}{TODAY.isoformat()}",
+        {
+            "players": {"1|pts": {"mean": 19.0, "low": 12.0, "high": 26.0, "over": over}},
+            "markets": {
+                "pts": {
+                    "version": "pts-teste",
+                    "selected": "xgboost",
+                    "test": {
+                        "improvement": 0.021,
+                        "test_rows": 60129,
+                        "fold_wins": 9,
+                        "folds": 9,
+                        "ece": 0.013,
+                    },
+                }
+            },
+        },
+    )
     cards = client.get("/api/board", params={"refresh": True}).json()["cards"]
     over_card = next(c for c in cards if c["selection"] == "Jogador 1" and c["side"] == "Over")
     under_card = next(c for c in cards if c["selection"] == "Jogador 1" and c["side"] == "Under")
@@ -258,3 +273,40 @@ def test_escrita_do_proprio_site_e_sem_origem_seguem_normais(client):
     assert client.post("/api/odds/refresh", headers={"Origin": "http://localhost:3000"}).status_code == 409
     assert client.post("/api/odds/refresh").status_code == 409  # sem chave: indisponível, mas aceito
     assert client.get("/api/board", headers={"Origin": "https://site-qualquer.example"}).status_code == 200
+
+
+def test_falha_parcial_nas_odds_nao_apaga_cotacoes_anteriores(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.live_providers import ProviderError
+    from src.live_store import get_state
+
+    key = f"odds_board:{TODAY.isoformat()}"
+    before = get_state(main.db_path(), key)
+    game_key = before[0]["game_key"]
+    old_game_quote = dict(
+        game_key=game_key,
+        kind="game",
+        market="moneyline",
+        team="AAA",
+        side="AAA",
+        line=None,
+        odds=1.8,
+        bookmaker="Casa",
+        updated_at=None,
+        selection_key="ml|AAA",
+    )
+    set_state(main.db_path(), key, [*before, old_game_quote])
+    new_prop = before[0] | {"odds": 2.05}
+
+    def game_odds_fail(_client):
+        raise ProviderError("The Odds API: HTTP 500.")
+
+    monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
+    monkeypatch.setattr(main, "fetch_game_odds", game_odds_fail)
+    monkeypatch.setattr(main, "fetch_prop_odds", lambda _client, _key: [new_prop])
+    result = client.post("/api/odds/refresh").json()
+    assert result["quotes"] == 1 and result["errors"]
+    after = get_state(main.db_path(), key)
+    assert old_game_quote in after  # odds dos jogos falharam: as antigas ficam
+    assert [q for q in after if q["kind"] == "player"] == [new_prop]  # props deram certo: substituídas
