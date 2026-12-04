@@ -225,3 +225,21 @@ def test_desempenho_do_modelo(client):
 def test_jogo_de_amanha_nao_vira_card_hoje(client):
     assert service.today_et() == TODAY
     assert date.fromisoformat(client.get("/api/board").json()["day"]) == TODAY
+
+
+def test_card_usa_projecao_do_modelo_aprovado(client):
+    over = [0.99] * 17 + [0.61] + [0.2] * 20  # índice 17 = linha 17,5
+    set_state(main.db_path(), f"{service.ML_STATE_PREFIX}{TODAY.isoformat()}", {
+        "players": {"1|pts": {"mean": 19.0, "low": 12.0, "high": 26.0, "over": over}},
+        "markets": {"pts": {"version": "pts-teste", "selected": "xgboost", "test": {
+            "improvement": 0.021, "test_rows": 60129, "fold_wins": 9, "folds": 9, "ece": 0.013}}},
+    })  # fmt: skip
+    cards = client.get("/api/board", params={"refresh": True}).json()["cards"]
+    over_card = next(c for c in cards if c["selection"] == "Jogador 1" and c["side"] == "Over")
+    under_card = next(c for c in cards if c["selection"] == "Jogador 1" and c["side"] == "Under")
+    assert over_card["model"]["source"] == "ml" and over_card["projection"] == 19.0
+    assert over_card["probability"] == pytest.approx(0.61) and over_card["push_probability"] == 0
+    assert under_card["probability"] == pytest.approx(0.39)
+    assert over_card["expected_value"] == pytest.approx(0.61 * 1.95 - 1)
+    other = next(c for c in cards if c["selection"] == "Jogador 4")  # sem projeção: método atual
+    assert other["model"]["source"] == "metodo_atual"

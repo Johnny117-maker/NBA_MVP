@@ -147,3 +147,29 @@ def test_card_do_board_usa_o_modelo_e_mostra_a_confiabilidade():
     assert "3.1%" in ml["model"]["reliability"] and "52.000" in ml["model"]["reliability"]
     assert service._ml_projection(state, 7, "reb", 20.5) is None
     assert service._ml_projection(None, 7, "pts", 20.5) is None
+
+
+def test_homonimo_na_espn_nao_usa_so_o_nome():
+    espn = pd.DataFrame(
+        {"player_id": [1, 2], "player_name": ["Ana Lima", "Ana Lima"], "team": ["AAA", "CCC"]}
+    )
+    nba = pd.DataFrame({"player_id": [10], "player_name": ["Ana Lima"], "team": ["AAA"],
+                        "game_date": pd.Timestamp("2026-11-01")})  # fmt: skip
+    assert inference.link_players(espn, nba, pd.Timestamp("2026-12-01").date()) == {1: 10}
+
+
+def test_estado_guarda_so_o_dia_atual(tmp_path, monkeypatch):
+    from datetime import date
+
+    from src.live_store import get_state, set_state
+
+    db = tmp_path / "nba.db"
+    set_state(db, "ml_projections:2026-12-01", {"players": {}})
+    set_state(db, "odds_board:2026-12-01", [])
+    monkeypatch.setattr("src.live_store.read_live_games", lambda *_: [])
+    monkeypatch.setattr("src.ml.dataset.load_player_boxes", lambda *_: pd.DataFrame())
+    monkeypatch.setattr("src.betting.service.load_context", lambda *_: {"history": pd.DataFrame()})
+    inference.run_projections(db, date(2026, 12, 2), download=False)
+    assert get_state(db, "ml_projections:2026-12-01") is None
+    assert get_state(db, "ml_projections:2026-12-02") is not None
+    assert get_state(db, "odds_board:2026-12-01") == []  # outras chaves ficam

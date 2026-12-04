@@ -36,6 +36,8 @@ from .odds import edge, expected_value, implied_probability, no_vig_probabilitie
 from .team_ratings import head_to_head, rest_days, team_game_table, team_summary
 from .tracker import line_movements
 
+ML_STATE_PREFIX = "ml_projections:"  # gravado por src/ml/inference.run_projections
+
 logger = logging.getLogger(__name__)
 
 READING_MARKETS = ("pts", "reb", "ast", "pra", "fg3m")
@@ -423,7 +425,7 @@ def build_board(
     movements = line_movements(tracker_path, [g.key for g in games])
     projections = team_predictions(db_path, games, day)
     calibration = prop_calibration(db_path, context, day)
-    ml_state = get_state(db_path, f"ml_projections:{day.isoformat()}", None)
+    ml_state = get_state(db_path, ML_STATE_PREFIX + day.isoformat(), None)
     summary = team_summary(table, as_of=day_ts) if not table.empty else pd.DataFrame()
     teams = {row["team"]: row for row in summary.to_dict("records")} if not summary.empty else {}
 

@@ -1,5 +1,6 @@
 import json
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
@@ -28,8 +29,12 @@ def test_rotas_ml_com_experimento(client):
     rows = rows.join(extra.drop(columns=[c for c in extra if c in rows]))
     rows["game_date"] = extra["game_date"]
     for fold in report["folds"]:
-        fold |= {"train_rows": 1, "train_period": ["2024-01-01", "2024-06-01"], "ensemble_weights": {},
-                 "validation_period": ["2024-06-01", "2024-07-01"]}  # fmt: skip
+        fold |= {
+            "train_rows": 1,
+            "train_period": ["2024-01-01", "2024-06-01"],
+            "ensemble_weights": {},
+            "validation_period": ["2024-06-01", "2024-07-01"],
+        }
         for m in fold["test"].values():
             m |= {"rmse": m["mae"] * 1.3, "bias": 0.0}
         brier = fold["probability"]["metodo_atual"]["constant"]["brier"]
@@ -50,3 +55,36 @@ def test_rotas_ml_com_experimento(client):
     assert perf["prospective"]["recorded"] == 0
     found = http.get("/api/ml/errors").json()
     assert found["available"] and found["segments"] and "drift" in found
+
+
+def test_prospectivo_conta_uma_previsao_por_selecao(client, monkeypatch):
+    from src.ml import tracking
+
+    http, path = client
+    db = path / "bet_tracker.sqlite"
+    card = {
+        "id": "c1",
+        "game_key": "2026-12-01:AAA:BBB",
+        "bet_type": "player",
+        "selection": "J1",
+        "player_id": 7,
+        "team": "AAA",
+        "opponent": "BBB",
+        "market": "pts",
+        "market_label": "Pontos",
+        "line": 20.5,
+        "projection": 22.0,
+        "odds": 1.9,
+        "bookmaker": "Casa",
+    }
+    cards = [
+        card | {"side": "Over", "probability": 0.58},
+        card | {"side": "Under", "probability": 0.42},
+        card | {"side": "Over", "probability": 0.58, "odds": 1.85},  # odd mudou: nova gravação
+    ]
+    tracking.record_predictions(tracking.predictions_path(db), cards, "2026-12-01", {})
+    history = pd.DataFrame({"player_id": [7], "game_date": pd.to_datetime(["2026-12-01"]), "pts": [25.0]})
+    tracking.settle_predictions(tracking.predictions_path(db), history, history.iloc[:0], "2026-12-02")
+    prospective = http.get("/api/ml/performance").json()["prospective"]
+    assert prospective["recorded"] == 3 and prospective["selections"] == 1
+    assert prospective["markets"][0]["settled"] == 1 and prospective["markets"][0]["hit_rate"] == 1.0

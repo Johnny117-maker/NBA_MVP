@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ..betting.service import ML_STATE_PREFIX as STATE_PREFIX
 from ..entity_ids import normalized_name
 from ..live_types import LiveGame
 from . import calibration as cal
@@ -26,7 +27,6 @@ from .models import LEARNERS, feature_columns, fit_predict
 from .registry import production_model
 from .walkforward import VALIDATION_ROWS
 
-STATE_PREFIX = "ml_projections:"
 GRID_PADDING = 12  # linhas de meio ponto até ~3× a média + 12
 
 
@@ -63,7 +63,6 @@ def future_rows(boxes: pd.DataFrame, games: Iterable[LiveGame], day: date) -> pd
                         "minutes": np.nan,
                         "played": True,
                         "reason": "",
-                        "game_key": game.key,
                     }
                 )
     return pd.DataFrame(rows)
@@ -89,10 +88,15 @@ def link_players(espn: pd.DataFrame, history: pd.DataFrame, day: date) -> dict[i
     by_team = {(r.key, r.team): int(r.player_id) for r in names.itertuples()}
     counts = names["key"].value_counts()
     by_name = {r.key: int(r.player_id) for r in names.itertuples() if counts[r.key] == 1}
+    espn = espn.drop_duplicates("player_id").assign(
+        key=lambda f: f["player_name"].astype(str).map(normalized_name)
+    )
+    espn_counts = espn["key"].value_counts()
     out = {}
-    for row in espn.drop_duplicates("player_id").itertuples():
-        key = normalized_name(str(row.player_name))
-        nba_id = by_team.get((key, row.team), by_name.get(key))
+    for row in espn.itertuples():
+        # Só o nome, sem o time, só vale se for único dos dois lados (novato homônimo de veterano).
+        fallback = by_name.get(row.key) if espn_counts[row.key] == 1 else None
+        nba_id = by_team.get((row.key, row.team), fallback)
         if nba_id is not None:
             out[int(row.player_id)] = nba_id
     return out
@@ -224,7 +228,7 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
     """Baixa o box score da temporada, projeta os jogos do dia e grava no estado do banco."""
     from ..betting.markets import PROP_MARKETS
     from ..betting.service import load_context
-    from ..live_store import read_live_games, set_state
+    from ..live_store import connect_state, read_live_games, set_state
     from . import ml_dir
     from .dataset import download_player_boxes, load_player_boxes
 
@@ -241,4 +245,9 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
         PROP_MARKETS,
     )
     set_state(db_path, STATE_PREFIX + day.isoformat(), report)
+    with connect_state(db_path) as connection:  # ~1 MB por dia: só o dia atual é útil ao board
+        connection.execute(
+            "DELETE FROM sync_state WHERE key LIKE ? AND key < ?",
+            (STATE_PREFIX + "%", STATE_PREFIX + day.isoformat()),
+        )
     return {k: v for k, v in report.items() if k != "players"} | {"projections": len(report["players"])}
