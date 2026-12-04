@@ -13,6 +13,7 @@ from src.live_providers import (
     ProviderError,
     attach_espn_box,
     attach_nba_box,
+    fetch_public_live,
     parse_espn_board,
     parse_nba_board,
 )
@@ -374,20 +375,9 @@ def test_nba_boxscore_uses_its_own_clock_and_rejects_old_provider_timestamp():
         attach_nba_box(game, {"game": {"gameId": "other"}}, now)
 
 
-def test_espn_boxscore_preserves_shooting_counts_and_missing_stats():
-    now = datetime(2026, 10, 28, 22, tzinfo=UTC)
-    game = LiveGame(
-        "espn50",
-        "ESPN",
-        "2026-10-28",
-        "2026-27",
-        "BOS",
-        "NYK",
-        "live",
-        now.isoformat(),
-        kickoff="2026-10-28T20:00Z",
-    )
-    payload = {
+def _espn_summary() -> dict:
+    """Box score da ESPN com um jogo em andamento e um jogador do BOS."""
+    return {
         "header": {
             "id": "espn50",
             "competitions": [
@@ -419,6 +409,22 @@ def test_espn_boxscore_preserves_shooting_counts_and_missing_stats():
             ]
         },
     }
+
+
+def test_espn_boxscore_preserves_shooting_counts_and_missing_stats():
+    now = datetime(2026, 10, 28, 22, tzinfo=UTC)
+    game = LiveGame(
+        "espn50",
+        "ESPN",
+        "2026-10-28",
+        "2026-27",
+        "BOS",
+        "NYK",
+        "live",
+        now.isoformat(),
+        kickoff="2026-10-28T20:00Z",
+    )
+    payload = _espn_summary()
     result = attach_espn_box(game, payload, now)
     assert result.elapsed == 30 and result.away_score == 68
     athlete = result.players[0]
@@ -449,3 +455,22 @@ def test_api_sports_includes_next_utc_day_without_changing_nba_game_date(tmp_pat
     games = fetch_api_sports(client, date(2026, 10, 28))
     assert dates == ["2026-10-28", "2026-10-29"]
     assert len(games) == 1 and games[0].day == "2026-10-28"
+
+
+def test_placar_da_espn_traz_os_jogadores_do_box_score(tmp_path, monkeypatch):
+    """O box score devolve um jogo novo (status atualizado); o placar precisa usar esse, com jogadores."""
+    from src import live_providers
+
+    now = datetime(2026, 10, 28, 21, tzinfo=UTC)
+    game = LiveGame("espn50", "ESPN", "2026-10-28", "2026-27", "BOS", "NYK", "live", now.isoformat(),
+                    kickoff="2026-10-28T20:00Z")  # fmt: skip
+    real = live_providers.parse_espn_board  # placar falso; o status dentro do box score usa o leitor real
+    board = lambda payload, now=None: real(payload, now) if payload else [game]  # noqa: E731
+    monkeypatch.setattr(live_providers, "parse_espn_board", board)
+
+    class Client:
+        def get(self, provider, url, **kwargs):
+            return _espn_summary() if url.endswith("/summary") else {}
+
+    games = fetch_public_live(Client(), date(2026, 10, 28), "ESPN")
+    assert len(games) == 1 and games[0].players and games[0].players[0].stats["pts"] == 11

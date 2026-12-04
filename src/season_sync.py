@@ -145,6 +145,11 @@ def parse_crosswalk(frame: pd.DataFrame) -> dict[str, int]:
     return result
 
 
+def auto_sync_enabled() -> bool:
+    """`NBA_AUTO_SYNC=0` desliga os monitores de fundo (testes e execuções pontuais)."""
+    return os.environ.get("NBA_AUTO_SYNC", "1").strip().lower() not in {"0", "false", "off"}
+
+
 class SeasonSync:
     def __init__(self, db_path: str | Path, keys: ApiKeys | None = None, *, archive_analysis: bool = True):
         self.db_path = Path(db_path).resolve()
@@ -257,6 +262,14 @@ class SeasonSync:
             and day - timedelta(days=1) not in days
         ):
             days.append(day - timedelta(days=1))
+        # Jogo encerrado cujo box score ainda não tinha saído: tenta de novo por até 3 dias.
+        for back in range(1, 4):
+            past = day - timedelta(days=back)
+            if past not in days and any(
+                g.state == "final" and not g.players and not g.archive
+                for g in read_live_games(self.db_path, past.isoformat())
+            ):
+                days.append(past)
         live_ok = False
         providers = ["NBA", "ESPN"]
         if self.client.keys.api_sports or self.client.keys.rapidapi:

@@ -347,3 +347,27 @@ def test_painel_de_modelos_confere_as_previsoes_sozinho(client):
     client.get("/api/ml/performance")  # só abrir o painel confere com o box score
     settled = tracking.load_predictions(memory).set_index("game_key").loc[f"{day}:x"]
     assert settled["status"] == "liquidada" and settled["actual"] == game["pts"]
+
+
+def test_api_inicia_o_monitor_de_jogos(client, monkeypatch):
+    started = []
+
+    class FakeSync:
+        def __init__(self, db, keys):
+            started.append(db)
+
+        def start(self):
+            return self
+
+        def stop(self):
+            started.append("parado")
+
+    monkeypatch.setattr(main, "SeasonSync", FakeSync)
+    monkeypatch.setenv("NBA_AUTO_SYNC", "1")
+    with TestClient(main.app):
+        assert started == [main.db_path()]
+    assert started[-1] == "parado"
+    monkeypatch.setenv("NBA_AUTO_SYNC", "0")  # testes e execuções pontuais: sem monitor
+    with TestClient(main.app):
+        pass
+    assert started == [main.db_path(), "parado"]

@@ -12,7 +12,6 @@ método atual, e a contagem aparece no relatório.
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from collections.abc import Iterable
 from datetime import date
@@ -281,8 +280,9 @@ def ensure_projections(db_path: str | Path, day: date) -> bool:
     shortcut: uma tentativa por dia e por processo; se falhar (rede), só tenta de novo ao reiniciar a API.
     """
     from ..live_store import get_state
+    from ..season_sync import auto_sync_enabled
 
-    if os.environ.get("NBA_AUTO_SYNC", "1").strip().lower() in {"0", "false", "off"}:
+    if not auto_sync_enabled():
         return False
     key = (str(Path(db_path).resolve()), day.isoformat())
     with _started_lock:

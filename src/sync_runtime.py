@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import threading
 from pathlib import Path
 
@@ -10,7 +9,7 @@ import streamlit as st
 
 from .live_providers import ApiKeys
 from .provider_settings import load_api_keys
-from .season_sync import SeasonSync
+from .season_sync import SeasonSync, auto_sync_enabled
 
 _lock = threading.Lock()
 _service: SeasonSync | None = None
@@ -35,7 +34,7 @@ def get_sync_service(db_path: str) -> SeasonSync:
 
 
 def ensure_auto_sync(db_path: str | Path) -> SeasonSync | None:
-    if os.environ.get("NBA_AUTO_SYNC", "1").strip().lower() in {"0", "false", "off"}:
+    if not auto_sync_enabled():
         return None
     return get_sync_service(str(Path(db_path).resolve()))
 

@@ -368,14 +368,16 @@ def fetch_public_live(client: FeedClient, day: date, provider: str) -> list[Live
     # Um placar de outra data não é evidência de que hoje não há partidas.
     if provider == "NBA" and not games:
         raise ProviderError("NBA: placar não corresponde à data consultada.")
-    for game in games:
+    for index, game in enumerate(games):
         if game.state not in {"live", "final"}:
             continue
         try:
+            # Usa o jogo devolvido: o da ESPN é um objeto novo (status atualizado) com os jogadores.
             if provider == "NBA":
-                attach_nba_box(game, client.get("NBA", NBA_BOX.format(game_id=game.external_id)))
+                box = client.get("NBA", NBA_BOX.format(game_id=game.external_id))
+                games[index] = attach_nba_box(game, box)
             else:
-                attach_espn_box(
+                games[index] = attach_espn_box(
                     game, client.get("ESPN", ESPN_BASE + "/summary", params={"event": game.external_id})
                 )
         except ProviderError:

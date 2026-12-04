@@ -11,6 +11,7 @@ import math
 import os
 import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -36,12 +37,25 @@ from src.live_store import get_state, set_state
 from src.logging_setup import configure_logging
 from src.ml import inference, tracking
 from src.provider_settings import load_api_keys
+from src.season_sync import SeasonSync, auto_sync_enabled
 
 from .ml import router as ml_router
 from .schemas import BetIn, BetPatch, ParlayIn, ParlayOut, clean
 
 configure_logging()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # O mesmo monitor do Streamlit (jogos, resultados, lesões): sem ele o banco local não atualiza.
+    sync = SeasonSync(db_path(), load_api_keys()).start() if auto_sync_enabled() else None
+    yield
+    if sync is not None:
+        sync.stop()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="NBA Analytics Lab API",
     version="1.0.0",
     description="Projeções, probabilidades calibradas, EV e acompanhamento de palpites. "

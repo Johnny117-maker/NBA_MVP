@@ -129,3 +129,27 @@ def test_matchups_retry_same_game_in_next_batch_after_connection_refusal(tmp_pat
     result = collect_pending_matchups(path)
     assert result == {"collected": 1, "rows": 3, "error": None}
     assert calls == ["0022600001", "0022600001"]
+
+
+def test_jogo_encerrado_sem_box_score_e_consultado_de_novo(tmp_path, monkeypatch):
+    from src.live_store import save_live_games
+
+    path = tmp_path / "nba.db"
+    now = datetime(2026, 12, 4, 17, tzinfo=UTC)
+    set_state(path, "archive_next", now.timestamp() + 3600)
+    monkeypatch.setattr("src.season_sync.utc_now", lambda: now)
+    monkeypatch.setattr("src.analysis_archive.run_daily_analysis", lambda _: {})
+    # 02/12 encerrado sem jogadores (box score ainda não saíra); 01/12 completo não volta a ser pedido.
+    save_live_games(path, [LiveGame("g2", "ESPN", "2026-12-02", "2026-27", "BOS", "NYK", "final", "x")])
+    days = []
+
+    def fetch(client, day, provider):
+        days.append(day.isoformat())
+        if provider == "NBA":
+            raise ProviderError("NBA: HTTP 403.")
+        return []
+
+    monkeypatch.setattr("src.season_sync.fetch_public_live", fetch)
+    result = SeasonSync(path).run_once(date(2026, 12, 4))
+    assert "2026-12-02" in result["result_days_checked"] and "2026-12-02" in days
+    assert "2026-12-01" not in result["result_days_checked"]
