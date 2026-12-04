@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..betting.tracker import _game_result, _player_result
+from ..betting.tracker import index_by_day, resolve
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS predictions (
@@ -201,22 +201,12 @@ def settle_predictions(
             (today,),
         ).fetchall()
         added = 0
+        players, teams = index_by_day(player_history, "player_id"), index_by_day(team_games, "team")
         for row in pending:
             bet = dict(row)
-            if bet["bet_type"] == "player":
-                result = _player_result(bet, player_history)
-                if result is None:
-                    played = team_games.loc[
-                        team_games["team"].eq(bet["team"])
-                        & team_games["game_date"].dt.date.astype(str).eq(bet["game_date"])
-                    ]
-                    if played.empty:
-                        continue  # box score ainda não chegou
-                    result = ("anulada", None)  # o time jogou e o atleta não entrou
-            else:
-                result = _game_result(bet, team_games)
-                if result is None:
-                    continue
+            result = resolve(bet, players, teams)
+            if result is None:
+                continue  # box score ainda não chegou
             status, actual = result
             projection = bet["projection"]
             abs_error = abs(actual - projection) if actual is not None and projection is not None else None

@@ -127,24 +127,30 @@ def _outcome(value: float, line: float | None, side: str) -> str:
     return "ganha" if won else "perdida"
 
 
-def _player_result(bet: Mapping[str, Any], history: pd.DataFrame) -> tuple[str, float | None] | None:
-    rows = history.loc[
-        history["player_id"].eq(bet["player_id"])
-        & history["game_date"].dt.date.astype(str).eq(bet["game_date"])
-    ]
-    if rows.empty:
-        return None  # ainda sem box score (ou não jogou: decidido em settle_bets)
-    value = float(rows[bet["market"]].iloc[0])
-    return _outcome(value, bet["line"], bet["side"]), value
+def index_by_day(frame: pd.DataFrame, key: str) -> pd.DataFrame:
+    """Uma linha por (chave, dia AAAA-MM-DD): a liquidação busca cada palpite sem varrer a tabela."""
+    if frame.empty:
+        return frame
+    day = frame["game_date"].dt.strftime("%Y-%m-%d")
+    return frame.assign(_day=day).drop_duplicates([key, "_day"]).set_index([key, "_day"])
 
 
-def _game_result(bet: Mapping[str, Any], team_games: pd.DataFrame) -> tuple[str, float] | None:
-    rows = team_games.loc[
-        team_games["team"].eq(bet["team"]) & team_games["game_date"].dt.date.astype(str).eq(bet["game_date"])
-    ]
-    if rows.empty:
+def resolve(
+    bet: Mapping[str, Any], players: pd.DataFrame, teams: pd.DataFrame
+) -> tuple[str, float | None] | None:
+    """Status e valor real de um palpite; `None` = box score ainda não chegou.
+
+    `players` e `teams` vêm de `index_by_day` (por `player_id` e por `team`).
+    """
+    day, team_key = bet["game_date"], (bet["team"], bet["game_date"])
+    if bet["bet_type"] == "player":
+        if (bet["player_id"], day) in players.index:
+            value = float(players.loc[(bet["player_id"], day), bet["market"]])
+            return _outcome(value, bet["line"], bet["side"]), value
+        return ("anulada", None) if team_key in teams.index else None  # o time jogou e o atleta não entrou
+    if team_key not in teams.index:
         return None
-    row = rows.iloc[0]
+    row = teams.loc[team_key]
     margin = float(row["pts"] - row["opp_pts"])
     if bet["market"] == "moneyline":
         return ("ganha" if margin > 0 else "perdida"), margin
@@ -171,21 +177,11 @@ def settle_bets(path: str | Path, player_history: pd.DataFrame, team_games: pd.D
         pending = connection.execute(
             "SELECT * FROM bets WHERE status='pendente' AND game_date < ?", (today,)
         ).fetchall()
+        players, teams = index_by_day(player_history, "player_id"), index_by_day(team_games, "team")
         for bet in pending:
-            if bet["bet_type"] == "player":
-                result = _player_result(bet, player_history)
-                if result is None:
-                    played_game = team_games.loc[
-                        team_games["team"].eq(bet["team"])
-                        & team_games["game_date"].dt.date.astype(str).eq(bet["game_date"])
-                    ]
-                    if played_game.empty:
-                        continue  # jogo ainda não está no banco
-                    result = ("anulada", None)  # o time jogou e o atleta não entrou
-            else:
-                result = _game_result(bet, team_games)
-                if result is None:
-                    continue
+            result = resolve(bet, players, teams)
+            if result is None:
+                continue  # jogo ainda não está no banco
             status, value = result
             connection.execute(
                 "UPDATE bets SET status=?, result_value=?, profit=?, settled_at=? WHERE id=?",
