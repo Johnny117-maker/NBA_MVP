@@ -2,7 +2,7 @@
 
 Nada aqui inventa preço: sem chave, sem resposta ou fora da cota local, a função levanta
 `ProviderError` e a interface mostra "odd indisponível". As cotas locais por chave
-(12 créditos/dia, 450/mês) ficam em `live_providers.FeedClient`.
+(48 créditos/dia, 450/mês) ficam em `live_providers.FeedClient`.
 """
 
 from __future__ import annotations
@@ -16,7 +16,8 @@ from .markets import ODDS_API_TO_MARKET, PROP_MARKETS
 
 BASE = "https://api.the-odds-api.com/v4/sports/basketball_nba"
 GAME_MARKETS = {"h2h": "moneyline", "spreads": "spread", "totals": "total"}
-DEFAULT_PROP_MARKETS = ("pts", "reb", "ast", "pra", "fg3m")
+# 1 crédito por mercado por jogo: só PTS, REB e AST para cobrir todos os jogos do dia no plano gratuito.
+DEFAULT_PROP_MARKETS = ("pts", "reb", "ast")
 
 
 def _et_day(commence_time: str) -> str:

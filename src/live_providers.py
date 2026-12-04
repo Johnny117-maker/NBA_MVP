@@ -38,6 +38,12 @@ class ApiKeys:
     bdl_plan: str = "free"
 
 
+# The Odds API: uma consulta completa custa 3 (jogos) + 3 por jogo (PTS, REB, AST). 48 cobre o dia
+# mais cheio da NBA (15 jogos); o teto mensal protege o plano gratuito (500 créditos).
+ODDS_DAILY_CREDITS = 48
+ODDS_MONTHLY_CREDITS = 450
+
+
 class FeedClient:
     def __init__(self, db_path: str | Path, keys: ApiKeys | None = None):
         self.db_path = Path(db_path)
@@ -74,10 +80,14 @@ class FeedClient:
                 if provider == "API-Sports"
                 else {now.strftime("%Y-%m-%dT%H:%M"): (1, 5)}
                 if provider == "balldontlie"
-                else {now.date().isoformat(): (cost, 12), now.strftime("%Y-%m"): (cost, 450)}
+                else {
+                    now.date().isoformat(): (cost, ODDS_DAILY_CREDITS),
+                    now.strftime("%Y-%m"): (cost, ODDS_MONTHLY_CREDITS),
+                }
             )
             if not reserve_usage(self.db_path, provider + ":" + auth_hash, costs):
                 raise ProviderError(f"{provider}: limite local de consultas atingido.")
+
         def fetch() -> requests.Response:
             reply = requests.get(
                 url,

@@ -37,7 +37,7 @@ real, informe a linha desejada ou consulte a The Odds API com uma chave própria
 | SportsDataverse/ESPN | Ativa | Calendário e boxscores individuais da temporada | Arquivos consultados a cada hora; não são um feed ao vivo |
 | API-Sports/API-NBA ou RapidAPI | Opcional | Jogos e estatísticas individuais por jogo | Até 95 chamadas/dia; cache de 15 min |
 | balldontlie | Opcional | Jogos; boxscores quando o plano permitir | Até 5 chamadas/minuto; plano grátis não consulta boxscores |
-| The Odds API | Opcional | Linhas de PTS/REB/AST por evento | Consulta por botão, até 12 créditos/dia e 450/mês |
+| The Odds API | Opcional | Linhas de PTS/REB/AST por evento | Consulta por botão, até 48 créditos/dia e 450/mês |
 
 O monitor adapta o intervalo entre 30 segundos e cinco minutos; perto do início
 de partidas usa um minuto. O painel visual consulta o estado local a cada 30

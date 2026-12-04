@@ -318,7 +318,7 @@ def _source_settings(path: str | Path) -> None:
                 {
                     "Fonte": "The Odds API",
                     "Chave": "Configurada" if keys.odds else "Opcional",
-                    "Uso": "Consulta por botão; limite local 12 créditos/dia e 450/mês",
+                    "Uso": "Consulta por botão; limite local 48 créditos/dia e 450/mês",
                 },
             ]
         ),
