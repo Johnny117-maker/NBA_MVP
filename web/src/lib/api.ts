@@ -80,6 +80,7 @@ export interface Card {
     last_odds: number;
     moved: boolean;
   } | null;
+  model?: { source: "ml" | "metodo_atual"; label: string; reliability: string; version?: string; selected?: string };
 }
 
 export interface TeamBrief {

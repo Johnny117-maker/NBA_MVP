@@ -1,0 +1,149 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.betting import service
+from src.live_types import LiveGame
+from src.ml import inference, registry
+from src.ml.models import LEARNERS
+from tests.test_ml import _boxes, _gate_rows, _payload
+
+
+def _game(day: str) -> LiveGame:
+    return LiveGame("x", "test", day, "2025-26", "AAA", "BBB", "pre", "2026-01-01T00:00:00")
+
+
+def _nba_history(boxes: pd.DataFrame) -> pd.DataFrame:
+    """O board usa ids da NBA: mesmos jogadores com outros ids e nomes com caixa e pontuação diferentes."""
+    played = boxes.loc[boxes["played"]].copy()
+    played["player_id"] = played["player_id"] + 1000
+    played["player_name"] = played["player_name"].str.lower() + "."  # "J1" → "j1."
+    return played[["player_id", "player_name", "team", "game_date", "season"]]
+
+
+def test_ligacao_por_nome_e_time_e_nome_unico():
+    espn = pd.DataFrame(
+        {
+            "player_id": [1, 2, 3],
+            "player_name": ["Luka Dončić", "Jalen Williams", "Ana"],
+            "team": ["LAL", "OKC", "AAA"],
+        }
+    )
+    nba = pd.DataFrame(
+        {
+            "player_id": [10, 20, 21, 30],
+            "player_name": ["Luka Doncic", "Jalen Williams", "Jalen Williams", "Ana"],
+            "team": ["LAL", "OKC", "DEN", "BBB"],
+            "game_date": pd.Timestamp("2026-11-01"),
+        }
+    )
+    links = inference.link_players(espn, nba, pd.Timestamp("2026-12-01").date())
+    assert links == {1: 10, 2: 20, 3: 30}  # nome+time; "Ana" trocou de time mas o nome é único
+
+
+def test_nome_ambiguo_sem_time_nao_liga():
+    espn = pd.DataFrame({"player_id": [2], "player_name": ["Jalen Williams"], "team": ["MEM"]})
+    nba = pd.DataFrame(
+        {
+            "player_id": [20, 21],
+            "player_name": ["Jalen Williams", "Jalen Williams"],
+            "team": ["OKC", "DEN"],
+            "game_date": pd.Timestamp("2026-11-01"),
+        }
+    )
+    assert inference.link_players(espn, nba, pd.Timestamp("2026-12-01").date()) == {}
+
+
+def test_lookup_so_linhas_de_meio_ponto():
+    state = {"players": {"7|pts": {"mean": 10.0, "low": 6, "high": 14, "over": [0.99, 0.9, 0.6]}}}
+    assert inference.lookup(state, 7, "pts", 1.5)["over"] == 0.9
+    assert inference.lookup(state, 7, "pts", 2.0) is None  # linha inteira: método atual
+    assert inference.lookup(state, 7, "pts", 9.5) is None  # fora da grade
+    assert inference.lookup(state, 8, "pts", 1.5) is None
+
+
+@pytest.fixture
+def small_policy(monkeypatch):
+    monkeypatch.setattr(inference, "VALIDATION_ROWS", 60)
+    only_ridge = {"ridge": LEARNERS["ridge"]}
+    monkeypatch.setattr(inference, "LEARNERS", only_ridge)
+    monkeypatch.setattr("src.ml.models.LEARNERS", only_ridge)
+
+
+def _approved(tmp_path):
+    path = tmp_path / "registry.sqlite"
+    report, rows = _gate_rows(gain=0.10)
+    registry.register_experiment(path, _payload(report), rows)
+    assert registry.production_model(path, "pts")
+    return path
+
+
+def test_projecao_do_dia_com_ids_da_nba(tmp_path, small_policy):
+    boxes = _boxes(games=60, seed=2)
+    day = (boxes["game_date"].max() + pd.Timedelta(days=2)).date()
+    report = inference.project_day(
+        boxes, _nba_history(boxes), [_game(day.isoformat())], day, _approved(tmp_path), ["pts", "reb"]
+    )
+    assert set(report["markets"]) == {"pts"}  # reb não tem modelo aprovado
+    assert report["markets"]["pts"]["selected"] == "ridge"
+    assert report["players"] and all(k.endswith("|pts") for k in report["players"])
+    assert {int(k.split("|")[0]) for k in report["players"]} <= set(range(1001, 1007))
+    for item in report["players"].values():
+        over = np.array(item["over"])
+        assert np.isfinite(item["mean"]) and item["low"] <= item["mean"] <= item["high"] + 1
+        assert np.all(np.diff(over) <= 1e-9) and 0 < over.min() and over.max() < 1
+
+
+def test_projecao_nao_usa_jogos_do_proprio_dia(tmp_path, small_policy):
+    boxes = _boxes(games=60, seed=2)
+    day = boxes["game_date"].max().date()  # o último jogo é "hoje": não pode entrar
+    history = _nba_history(boxes.loc[boxes["game_date"].lt(pd.Timestamp(day))])
+    path = _approved(tmp_path)
+    base = inference.project_day(boxes, history, [_game(day.isoformat())], day, path, ["pts"])
+    changed = boxes.copy()
+    changed.loc[changed["game_date"].eq(pd.Timestamp(day)) & changed["played"], "pts"] = 99.0
+    after = inference.project_day(changed, history, [_game(day.isoformat())], day, path, ["pts"])
+    assert base["players"] and base["players"] == after["players"]
+
+
+def test_espn_atrasada_mantem_o_metodo_atual(tmp_path, small_policy):
+    boxes = _boxes(games=60, seed=2)
+    day = (boxes["game_date"].max() + pd.Timedelta(days=3)).date()
+    history = _nba_history(boxes)
+    late = (
+        history.loc[history["team"].eq("AAA")]
+        .tail(1)
+        .assign(game_date=pd.Timestamp(day) - pd.Timedelta(days=1))
+    )
+    report = inference.project_day(
+        boxes, pd.concat([history, late]), [_game(day.isoformat())], day, _approved(tmp_path), ["pts"]
+    )
+    assert not report["players"]
+    assert "AAA" in next(iter(report["skipped_games"].values()))
+
+
+def test_sem_modelo_aprovado_nada_muda(tmp_path):
+    boxes = _boxes()
+    day = (boxes["game_date"].max() + pd.Timedelta(days=2)).date()
+    report = inference.project_day(
+        boxes, _nba_history(boxes), [_game(day.isoformat())], day, tmp_path / "vazio.sqlite", ["pts"]
+    )
+    assert report["reason"] == "Nenhum modelo aprovado" and not report["players"]
+
+
+def test_card_do_board_usa_o_modelo_e_mostra_a_confiabilidade():
+    state = {
+        "players": {"7|pts": {"mean": 21.0, "low": 14, "high": 28, "over": [0.99] * 20 + [0.62] + [0.4] * 9}},
+        "markets": {
+            "pts": {
+                "version": "pts-abc",
+                "selected": "xgboost",
+                "test": {"improvement": 0.031, "test_rows": 52000, "fold_wins": 8, "folds": 9, "ece": 0.012},
+            }
+        },
+    }
+    ml = service._ml_projection(state, 7, "pts", 20.5)
+    assert ml["over"] == 0.62 and ml["model"]["source"] == "ml"
+    assert "3.1%" in ml["model"]["reliability"] and "52.000" in ml["model"]["reliability"]
+    assert service._ml_projection(state, 7, "reb", 20.5) is None
+    assert service._ml_projection(None, 7, "pts", 20.5) is None

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -11,16 +10,11 @@ import numpy as np
 import pandas as pd
 from fastapi import APIRouter
 
-from src.app_paths import data_path
 from src.ml import calibration as cal
-from src.ml import errors, registry, tracking
+from src.ml import errors, ml_dir, registry, tracking
 
 router = APIRouter(prefix="/api/ml")
 _cache: dict[str, tuple[tuple, Any]] = {}
-
-
-def ml_dir() -> Path:
-    return Path(os.environ.get("NBA_ML_DIR") or data_path("ml"))
 
 
 def _mtime(path: Path) -> int:

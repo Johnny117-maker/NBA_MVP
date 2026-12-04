@@ -131,6 +131,9 @@ def prediction_id(card: dict, model_version: str) -> str:
 
 
 def _model(card: dict, versions: dict[str, str]) -> tuple[str, str]:
+    model = card.get("model") or {}
+    if model.get("source") == "ml":
+        return f"ml-{card['market']}-{model['selected']}", model["version"]
     if card["bet_type"] == "player":
         return "props-media-encolhida-binomial-negativa", versions.get("player", "sem-calibracao")
     return "times-elo-ridge", versions.get("game", "desconhecida")

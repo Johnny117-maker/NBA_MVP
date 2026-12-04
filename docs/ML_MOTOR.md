@@ -14,6 +14,7 @@ O que já existia está auditado em [ML_AUDITORIA.md](ML_AUDITORIA.md). Este doc
 | `src/ml/walkforward.py` | Validação walk-forward por mercado. |
 | `src/ml/registry.py` | Registro append-only de experimentos e modelos, critérios de promoção e rollback. |
 | `src/ml/errors.py` | Prediction Error Intelligence. |
+| `src/ml/inference.py` | Projeções do dia nos mercados aprovados, ligadas aos ids da NBA (ver abaixo). |
 | `api/ml.py` | `/api/ml/performance` e `/api/ml/errors`. |
 | `web/src/app/modelos`, `web/src/app/erros` | Model Performance Center e Error Intelligence. |
 
@@ -56,6 +57,15 @@ São 9 janelas: 2024-25 (4), 2025-26 (4) e 2026-27 (1). As variáveis de um jogo
 
 O que vai para produção é a **política** "treinar todos e usar o melhor na validação", porque é ela que o walk-forward testa de ponta a ponta. Um candidato reprovado fica registrado com o motivo. Promover outro aposenta o anterior, e `registry.rollback(path, mercado)` reativa o anterior. Nenhum registro é apagado.
 
+## No board (produção)
+
+`python scripts/ml_predict.py` (também chamado por `scripts/update_daily.py`) roda, para cada mercado **em produção no registro**, a mesma política validada: treina todos os algoritmos com o histórico até a véspera, escolhe pelas últimas 8 000 linhas, ajusta ali a distribuição e a calibração, e projeta os jogadores dos jogos do dia. O resultado vai para o estado do banco (`ml_projections:<dia>`): média, intervalo de 10 a 90% e P(over) calibrada para cada linha de meio ponto.
+
+- **Ids**: a ESPN e a NBA usam ids diferentes. A ligação é feita por nome normalizado (sem acento, caixa ou pontuação) mais time. O nome sozinho só vale quando é único; nomes ambíguos ficam sem ligação. Os não ligados aparecem em `unlinked`.
+- **Atualidade**: se o arquivo da ESPN ainda não tem o último jogo de um time que está no `nba.db`, os jogos desse time ficam no método atual (`skipped_games`).
+- **Fallback**: mercado sem modelo aprovado, linha inteira, linha fora da grade ou jogador não ligado → método atual.
+- **Transparência**: cada card de jogador mostra a origem ("Modelo aprendido" ou "Método atual") e a confiabilidade validada fora da amostra (melhora no MAE, volume, janelas vencidas, ECE). A memória de previsões grava a versão do modelo que fez cada previsão.
+
 ## Prediction Error Intelligence
 
 Mede o viés (previsto − real) do candidato em 17 contextos por mercado: back-to-back, mando, retorno de ausência, tendência de minutos, posição, defesa e ritmo do adversário, faixa de linha, início de temporada e jogo decidido. Para cada contexto:
@@ -71,5 +81,4 @@ As explicações são hipóteses: correlação não é causa.
 ## Limitações conhecidas
 
 - Sem linhas históricas, não há ROI, yield ou CLV históricos. Esses números vêm só da memória de previsões, que começou agora, e do Bet Tracker.
-- Os ids da ESPN e da NBA são diferentes; a inferência diária para os jogadores do board ainda usa o método atual. Ligar os modelos aprovados ao board exige o mapeamento por nome e time (pendente).
 - Os dados de lesão são apenas a ausência registrada no box score, não o relatório oficial pré-jogo.

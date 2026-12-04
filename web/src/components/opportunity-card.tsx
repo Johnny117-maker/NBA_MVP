@@ -136,6 +136,13 @@ export function OpportunityCard({ card, compact = false }: { card: Card; compact
         <Metric label="Edge" value={pp(card.edge)} tone={card.edge === null ? undefined : card.edge > 0 ? "positive" : "negative"} />
         <Metric label="EV" value={signedPct(card.expected_value)} tone={evTone} hint="Retorno esperado por unidade: p × odd − 1" />
       </div>
+      {card.model && card.bet_type === "player" && (
+        <p className="-mt-2 text-xs text-muted-foreground" title={card.model.version}>
+          <span className={cn("font-medium", card.model.source === "ml" ? "text-positive" : "text-foreground")}>{card.model.label}</span>
+          {" · "}
+          {card.model.reliability}
+        </p>
+      )}
       {!priced && (
         <p className="-mt-2 text-xs text-muted-foreground">
           Leitura estatística contra a linha de referência da plataforma. Sem odd real, EV e edge não são calculados.

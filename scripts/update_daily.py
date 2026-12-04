@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -36,6 +37,14 @@ def main(argv: list[str] | None = None) -> int:
     report = run_daily_update(
         args.db, load_api_keys(), attempts=args.attempts, wait_seconds=args.wait_minutes * 60
     )
+    try:
+        from src.betting.service import today_et
+        from src.ml.inference import run_projections
+
+        report["ml_projections"] = run_projections(args.db, today_et())
+    except Exception as error:  # noqa: BLE001 - o motor é opcional; o board segue no método atual
+        logging.getLogger(__name__).warning("Projeções do motor de aprendizado falharam", exc_info=True)
+        report["ml_projections"] = {"error": str(error)}
     print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
     return EXIT_CODES[report["status"]]
 

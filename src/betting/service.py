@@ -210,11 +210,17 @@ def _player_card(
     ctx: grading.Context,
     movement: dict | None,
     calibration: dict | None,
+    ml: dict | None = None,
 ) -> dict:
+    """`ml`: projeção do modelo aprovado para esta linha (`_ml_projection`); sem ela, método atual."""
     probs = side_probabilities(prior["mean"], prior["shape"], line)
-    raw = probs["over"] if side == "Over" else probs["under"]
     over = calibrate_over(probs["over"], calibration)
+    if ml:
+        probs = {"over": ml["over"], "under": ml["under"], "push": 0.0, "low": ml["low"], "high": ml["high"]}
+        over = ml["over"]
+    raw = probs["over"] if side == "Over" else probs["under"]
     p = over if side == "Over" else max(0.0, 1.0 - over - probs["push"])
+    mean = ml["mean"] if ml else prior["mean"]
     odds = quote["odds"] if quote else None
     ev = expected_value(p, odds, probs["push"]) if odds else None
     edge_value = edge(p, odds) if odds else None
@@ -243,13 +249,13 @@ def _player_card(
         "bookmaker": quote["bookmaker"] if quote else None,
         "quote_updated_at": quote.get("updated_at") if quote else None,
         "fair_probability": quote.get("fair_probability") if quote else None,
-        "projection": prior["mean"],
+        "projection": mean,
         "low": probs["low"],
         "high": probs["high"],
-        "difference": prior["mean"] - line,
+        "difference": mean - line,
         "probability": p,
         "raw_probability": raw,
-        "calibrated": calibration is not None,
+        "calibrated": bool(ml) or calibration is not None,
         "push_probability": probs["push"],
         "implied_probability": implied_probability(odds) if odds else None,
         "edge": edge_value,
@@ -263,6 +269,37 @@ def _player_card(
         "rest_days": None,
         "profile": profile,
         "line_movement": movement,
+        "model": ml["model"] if ml else CURRENT_METHOD,
+    }
+
+
+CURRENT_METHOD = {
+    "source": "metodo_atual",
+    "label": "Método atual",
+    "reliability": "Sem modelo aprovado neste mercado: média ponderada recente, calibrada nos últimos jogos.",
+}
+
+
+def _ml_projection(state: dict | None, player_id: int, market: str, line: float) -> dict | None:
+    from ..ml.inference import lookup
+
+    found = lookup(state, player_id, market, line)
+    info = ((state or {}).get("markets") or {}).get(market)
+    if found is None or info is None:
+        return None
+    test = info["test"]
+    return found | {
+        "model": {
+            "source": "ml",
+            "label": "Modelo aprendido",
+            "version": info["version"],
+            "selected": info["selected"],
+            "reliability": (
+                f"Validado fora da amostra: erro {test['improvement']:.1%} menor que o método atual em "
+                f"{test['test_rows']:,} previsões ({test['fold_wins']}/{test['folds']} janelas); "
+                f"ECE {test['ece']:.3f}."
+            ).replace(",", "."),
+        }
     }
 
 
@@ -386,6 +423,7 @@ def build_board(
     movements = line_movements(tracker_path, [g.key for g in games])
     projections = team_predictions(db_path, games, day)
     calibration = prop_calibration(db_path, context, day)
+    ml_state = get_state(db_path, f"ml_projections:{day.isoformat()}", None)
     summary = team_summary(table, as_of=day_ts) if not table.empty else pd.DataFrame()
     teams = {row["team"]: row for row in summary.to_dict("records")} if not summary.empty else {}
 
@@ -476,6 +514,7 @@ def build_board(
                                 ctx,
                                 movements.get(mv_key),
                                 calibration,
+                                _ml_projection(ml_state, player["player_id"], market, quote["line"]),
                             )
                             card["rest_days"] = rest.get(player["team"])
                             game_cards.append(card)
@@ -485,11 +524,12 @@ def build_board(
                         and status not in grading.OUT_STATUSES
                     ):
                         line = math.floor(prior["reference_mean"]) + 0.5
+                        ml = _ml_projection(ml_state, player["player_id"], market, line)
                         probs = side_probabilities(prior["mean"], prior["shape"], line)
-                        over = calibrate_over(probs["over"], calibration)
-                        side = "Over" if over >= 1 - over - probs["push"] else "Under"
+                        over = ml["over"] if ml else calibrate_over(probs["over"], calibration)
+                        side = "Over" if over >= 1 - over - (0 if ml else probs["push"]) else "Under"
                         card = _player_card(
-                            game, player, market, prior, profile, side, line, None, ctx, None, calibration
+                            game, player, market, prior, profile, side, line, None, ctx, None, calibration, ml
                         )
                         card["rest_days"] = rest.get(player["team"])
                         readings.append(card)

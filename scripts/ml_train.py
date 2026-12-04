@@ -14,8 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.app_paths import data_path  # noqa: E402
 from src.logging_setup import configure_logging  # noqa: E402
+from src.ml import ml_dir  # noqa: E402
 from src.ml.dataset import download_player_boxes, load_player_boxes  # noqa: E402
 from src.ml.features import build_features, production_features  # noqa: E402
 from src.ml.models import LEARNERS  # noqa: E402
@@ -37,7 +37,7 @@ def main() -> None:
     frame, features = build_features(boxes)
     features = production_features(features)
     folds = default_folds(frame["game_date"].max())
-    out_dir = data_path("ml")
+    out_dir = ml_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
     reports, rows = [], []
     for market in args.markets:

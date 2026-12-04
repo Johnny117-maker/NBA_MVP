@@ -1,0 +1,244 @@
+"""Projeções de produção para os jogos do dia, só nos mercados com modelo aprovado no registro.
+
+Repete exatamente a política validada no walk-forward: treina todos os algoritmos com o histórico
+anterior às últimas `VALIDATION_ROWS` linhas, escolhe pelo erro nessas linhas, ajusta ali a
+distribuição e a calibração, e prevê os jogos de hoje. Nenhum dado do dia entra no treino.
+
+Os ids da ESPN (histórico do modelo) e da NBA (board) são diferentes: a ligação é por nome
+normalizado + time, com o nome sozinho como alternativa quando ele é único. Quem não liga fica no
+método atual, e a contagem aparece no relatório.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from ..entity_ids import normalized_name
+from ..live_types import LiveGame
+from . import calibration as cal
+from .features import build_features, production_features
+from .models import LEARNERS, feature_columns, fit_predict
+from .registry import production_model
+from .walkforward import VALIDATION_ROWS
+
+STATE_PREFIX = "ml_projections:"
+GRID_PADDING = 12  # linhas de meio ponto até ~3× a média + 12
+
+
+def espn_season(game: LiveGame) -> int:
+    return int(game.season[:4]) + 1  # "2026-27" → 2027, como no arquivo da ESPN
+
+
+def future_rows(boxes: pd.DataFrame, games: Iterable[LiveGame], day: date) -> pd.DataFrame:
+    """Uma linha por jogador provável de cada jogo do dia, sem estatísticas (é o que se quer prever).
+
+    Elenco = quem atuou pelo time na temporada, pelo último registro de cada jogador.
+    """
+    rows = []
+    for index, game in enumerate(games, start=1):
+        season = espn_season(game)
+        current = boxes.loc[boxes["season"].eq(season)]
+        latest = current.sort_values(["game_date", "game_id"]).groupby("player_id").tail(1)
+        for team, opponent, home in ((game.home, game.away, 1), (game.away, game.home, 0)):
+            for player in latest.loc[latest["team"].eq(team)].itertuples():
+                rows.append(
+                    {
+                        "game_id": -index,
+                        "season": season,
+                        "season_type": 2 if game.regular_season else 3,
+                        "player_id": player.player_id,
+                        "player_name": player.player_name,
+                        "position": player.position,
+                        "game_date": pd.Timestamp(day),
+                        "team": team,
+                        "opponent": opponent,
+                        "home": home,
+                        "starter": np.nan,
+                        "playoffs": 0 if game.regular_season else 1,
+                        "minutes": np.nan,
+                        "played": True,
+                        "reason": "",
+                        "game_key": game.key,
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def stale_teams(boxes: pd.DataFrame, history: pd.DataFrame, teams: Iterable[str], day: date) -> set[str]:
+    """Times cujo último jogo no `nba.db` ainda não chegou ao arquivo da ESPN."""
+    cut = pd.Timestamp(day)
+    stale = set()
+    for team in teams:
+        nba = history.loc[history["team"].eq(team) & history["game_date"].lt(cut), "game_date"].max()
+        espn = boxes.loc[boxes["team"].eq(team) & boxes["game_date"].lt(cut), "game_date"].max()
+        if pd.notna(nba) and (pd.isna(espn) or espn < nba):
+            stale.add(team)
+    return stale
+
+
+def link_players(espn: pd.DataFrame, history: pd.DataFrame, day: date) -> dict[int, int]:
+    """id ESPN → id NBA, por nome normalizado + time; nome sozinho só quando único."""
+    recent = history.loc[history["game_date"].lt(pd.Timestamp(day))]
+    recent = recent.sort_values("game_date").groupby("player_id").tail(1)
+    names = recent.assign(key=recent["player_name"].map(normalized_name))
+    by_team = {(r.key, r.team): int(r.player_id) for r in names.itertuples()}
+    counts = names["key"].value_counts()
+    by_name = {r.key: int(r.player_id) for r in names.itertuples() if counts[r.key] == 1}
+    out = {}
+    for row in espn.drop_duplicates("player_id").itertuples():
+        key = normalized_name(str(row.player_name))
+        nba_id = by_team.get((key, row.team), by_name.get(key))
+        if nba_id is not None:
+            out[int(row.player_id)] = nba_id
+    return out
+
+
+def _fit_policy(rows: pd.DataFrame, future: pd.DataFrame, columns: list[str], stat: str) -> dict:
+    """Seleção por validação, distribuição e calibração, como em `walkforward.run_market`."""
+    val, train = rows.tail(VALIDATION_ROWS), rows.iloc[:-VALIDATION_ROWS]
+    y_val = val[stat].to_numpy(float)
+    preds = {name: fit_predict(name, train, [val, future], columns, stat) for name in LEARNERS}
+    val_mae = {name: float(np.mean(np.abs(p[0] - y_val))) for name, p in preds.items()}
+    selected = min(val_mae, key=lambda name: val_mae[name])
+    mean_val, mean_future = preds[selected]
+    dist = cal.choose_distribution(mean_val, y_val)
+    line_val = np.floor(val[f"ref_{stat}"].to_numpy()) + 0.5
+    calibrator, _ = cal.choose_calibrator(
+        cal.over_probability(dist, mean_val, line_val), (y_val > line_val).astype(float)
+    )
+    return {
+        "selected": selected,
+        "validation_mae": val_mae[selected],
+        "distribution": {k: v for k, v in dist.items() if k != "scores"},
+        "calibrator": calibrator.method,
+        "mean": mean_future,
+        "over": lambda mean, lines: calibrator.predict(cal.over_probability(dist, mean, lines)),
+        "raw_over": lambda mean, lines: cal.over_probability(dist, mean, lines),
+        "train_period": [
+            train["game_date"].min().date().isoformat(),
+            train["game_date"].max().date().isoformat(),
+        ],
+    }
+
+
+def _projection(policy: dict, mean: float) -> dict:
+    """Média, intervalo 10–90% e P(over) calibrada para as linhas 0,5; 1,5; … (índice = parte inteira)."""
+    size = int(np.ceil(mean * 3)) + GRID_PADDING
+    lines = np.arange(size) + 0.5
+    means = np.full(size, mean)
+    cdf = 1 - policy["raw_over"](means, lines)  # P(X ≤ k)
+    low = int(np.argmax(cdf >= 0.1)) if (cdf >= 0.1).any() else 0
+    high = int(np.argmax(cdf >= 0.9)) if (cdf >= 0.9).any() else size - 1
+    over = np.clip(policy["over"](means, lines), 0.001, 0.999)
+    return {
+        "mean": float(mean),
+        "low": float(low),
+        "high": float(high),
+        "over": [round(float(p), 4) for p in over],
+    }
+
+
+def project_day(
+    boxes: pd.DataFrame,
+    history: pd.DataFrame,
+    games: list[LiveGame],
+    day: date,
+    registry_path: str | Path,
+    markets: Iterable[str],
+) -> dict:
+    """Projeções do dia por (id NBA, mercado) e um relatório do que ficou de fora e por quê."""
+    approved = {m: model for m in markets if (model := production_model(registry_path, m))}
+    report: dict = {"day": day.isoformat(), "markets": {}, "players": {}, "skipped_games": {}}
+    if not approved or not games or boxes.empty:
+        report["reason"] = "Nenhum modelo aprovado" if not approved else "Sem jogos ou sem histórico"
+        return report
+    teams = {t for g in games for t in (g.home, g.away)}
+    stale = stale_teams(boxes, history, teams, day)
+    usable = [g for g in games if not {g.home, g.away} & stale]
+    for game in games:
+        if game not in usable:
+            report["skipped_games"][game.key] = "Histórico da ESPN ainda sem o último jogo de " + ", ".join(
+                sorted({game.home, game.away} & stale)
+            )
+    future = future_rows(boxes.loc[boxes["game_date"].lt(pd.Timestamp(day))], usable, day)
+    if future.empty:
+        return report
+    frame, features = build_features(
+        pd.concat([boxes.loc[boxes["game_date"].lt(pd.Timestamp(day))], future], ignore_index=True)
+    )
+    features = production_features(features)
+    upcoming = frame.loc[frame["game_id"].lt(0)]
+    links = link_players(upcoming, history, day)
+    report["linked"] = len(links)
+    report["unlinked"] = sorted(
+        set(upcoming["player_name"]) - set(upcoming.loc[upcoming["player_id"].isin(links), "player_name"])
+    )
+    for market, model in approved.items():
+        rows = frame.loc[
+            frame["game_id"].ge(0) & frame[f"cur_ok_{market}"].astype(bool) & frame[market].notna()
+        ].sort_values("game_date")
+        targets = upcoming.loc[upcoming[f"cur_ok_{market}"].astype(bool) & upcoming["player_id"].isin(links)]
+        if len(rows) < VALIDATION_ROWS * 3 or targets.empty:
+            continue
+        policy = _fit_policy(rows, targets, feature_columns(features, market), market)
+        report["markets"][market] = {
+            "model_id": model["id"],
+            "version": model["version"],
+            "selected": policy["selected"],
+            "distribution": policy["distribution"],
+            "calibrator": policy["calibrator"],
+            "validation_mae": policy["validation_mae"],
+            "train_period": policy["train_period"],
+            "test": {
+                k: model["gates"][k]
+                for k in ("improvement", "test_rows", "folds", "fold_wins", "mae_candidate", "mae_current")
+            }
+            | {
+                "brier": model["gates"]["probability"]["brier_candidate"],
+                "ece": model["gates"]["probability"]["ece_candidate"],
+            },
+        }
+        for player_id, mean in zip(targets["player_id"], policy["mean"], strict=True):
+            if np.isfinite(mean):
+                report["players"][f"{links[int(player_id)]}|{market}"] = _projection(policy, float(mean))
+    return report
+
+
+def lookup(state: dict | None, player_id: int, market: str, line: float) -> dict | None:
+    """Projeção do modelo para uma linha de meio ponto. Linha inteira ou fora da grade: método atual."""
+    if not state:
+        return None
+    item = (state.get("players") or {}).get(f"{player_id}|{market}")
+    if item is None or line != np.floor(line) + 0.5 or int(line) >= len(item["over"]):
+        return None
+    over = item["over"][int(line)]
+    return {"mean": item["mean"], "low": item["low"], "high": item["high"], "over": over, "under": 1 - over}
+
+
+def run_projections(db_path: str | Path, day: date, download: bool = True) -> dict:
+    """Baixa o box score da temporada, projeta os jogos do dia e grava no estado do banco."""
+    from ..betting.markets import PROP_MARKETS
+    from ..betting.service import load_context
+    from ..live_store import read_live_games, set_state
+    from . import ml_dir
+    from .dataset import download_player_boxes, load_player_boxes
+
+    games = read_live_games(db_path, day.isoformat())
+    if download and games:
+        season = espn_season(games[0])
+        download_player_boxes(db_path, first_year=season, last_year=season)
+    report = project_day(
+        load_player_boxes(db_path),
+        load_context(db_path)["history"],
+        games,
+        day,
+        ml_dir() / "registry.sqlite",
+        PROP_MARKETS,
+    )
+    set_state(db_path, STATE_PREFIX + day.isoformat(), report)
+    return {k: v for k, v in report.items() if k != "players"} | {"projections": len(report["players"])}
