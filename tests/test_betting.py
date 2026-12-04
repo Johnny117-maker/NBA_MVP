@@ -437,3 +437,15 @@ def test_parse_de_odds_de_jogo_e_props():
         {**props[0], "market": "pra", "side": "Over", "line": 30.5, "odds": 1.87, "player_name": "Coby White"}
     ]
     assert math.isclose(props[0]["odds"], 1.87)
+
+
+def test_cache_do_contexto_resiste_a_limpeza_concorrente(tmp_path, monkeypatch):
+    from src.betting import service
+
+    class ClearedByAnotherThread(dict):
+        def __setitem__(self, key, value):  # outra requisição limpa o cache logo depois da gravação
+            super().__setitem__(key, value)
+            self.clear()
+
+    monkeypatch.setattr(service, "_CACHE", ClearedByAnotherThread())
+    assert service.load_context(tmp_path / "nba.db")["history"].empty

@@ -422,8 +422,8 @@ def model_performance() -> dict:
     path = db_path()
     version = path.stat().st_mtime_ns if path.exists() else 0
     key = ("performance", str(path), version)
-    if key not in _report_cache:
-        _report_cache.clear()
+    report = _report_cache.get(key)
+    if report is None:
         history = _history()
         before = (
             history.loc[history["game_date"].lt(pd.Timestamp(service.today_et()))]
@@ -432,7 +432,7 @@ def model_performance() -> dict:
         )
         props = calibration_report(probability_backtest(before, days=14))
         team = _team_metrics()
-        _report_cache[key] = clean(
+        report = clean(
             {
                 "props": props,
                 "prop_calibration": get_board()["data_status"].get("prop_calibration"),
@@ -442,7 +442,9 @@ def model_performance() -> dict:
                 "O ROI real é medido no Bet Tracker, a partir dos palpites registrados.",
             }
         )
-    return _report_cache[key]
+        _report_cache.clear()
+        _report_cache[key] = report
+    return report
 
 
 def _team_metrics() -> dict | None:

@@ -62,18 +62,21 @@ def load_context(db_path: str | Path) -> dict:
     """Histórico, tabela de times e grupos por jogador. Recalcula só quando o banco muda."""
     path = Path(db_path)
     key = ("context", str(path), _db_version(path))
-    if key not in _CACHE:
-        _CACHE.clear()
+    # Lê e devolve pela variável local: outra thread pode limpar o cache entre a gravação e a leitura.
+    context = _CACHE.get(key)
+    if context is None:
         history = load_market_history(path)
         table = team_game_table(history) if not history.empty else pd.DataFrame()
-        _CACHE[key] = {
+        context = {
             "history": history,
             "team_table": table,
             "by_player": {pid: rows for pid, rows in history.groupby("player_id", sort=False)}
             if not history.empty
             else {},
         }
-    return _CACHE[key]
+        _CACHE.clear()
+        _CACHE[key] = context
+    return context
 
 
 def team_predictions(db_path: str | Path, games: list[LiveGame], day: date) -> dict[str, dict]:
@@ -85,8 +88,9 @@ def team_predictions(db_path: str | Path, games: list[LiveGame], day: date) -> d
 
     path = Path(db_path)
     key = ("teams", str(path), _db_version(path), day.isoformat())
-    if key in _CACHE:
-        return _CACHE[key]
+    cached = _CACHE.get(key)
+    if cached is not None:
+        return cached
     result: dict[str, dict] = {}
     try:
         history = load_real_games(path)

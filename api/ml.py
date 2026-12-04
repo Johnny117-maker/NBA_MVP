@@ -22,9 +22,11 @@ def _mtime(path: Path) -> int:
 
 
 def _cached(name: str, key: tuple, build):
-    if name not in _cache or _cache[name][0] != key:
-        _cache[name] = (key, build())
-    return _cache[name][1]
+    cached = _cache.get(name)
+    if cached is None or cached[0] != key:
+        cached = (key, build())
+        _cache[name] = cached
+    return cached[1]
 
 
 def _clean(value: Any) -> Any:
