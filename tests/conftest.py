@@ -24,6 +24,13 @@ def no_real_waiting_between_retries(monkeypatch):
 def disable_background_network_in_tests(monkeypatch):
     monkeypatch.setenv("NBA_AUTO_SYNC", "0")
 
+
+@pytest.fixture(autouse=True)
+def no_log_files_in_tests(monkeypatch):
+    """`configure_logging` não grava em data/logs durante a suíte."""
+    monkeypatch.setenv("NBA_LOG_DIR", "")
+
+
 # Times reais só para nomear os jogos sintéticos de forma plausível — os
 # testes de página não dependem de nenhum desses times em particular.
 FIXTURE_TEAMS = [
@@ -167,9 +174,7 @@ def _app_db_path(tmp_path_factory: pytest.TempPathFactory):
     upsert_games(_synthetic_raw_games(), db_path)
     upsert_player_games(generate_demo_player_games(games_per_team=15), db_path)
     for player_id, player_name, team_name, seed in FIXTURE_SHOT_PLAYERS:
-        upsert_player_shots(
-            _synthetic_shots_for_player(player_id, player_name, team_name, seed), db_path
-        )
+        upsert_player_shots(_synthetic_shots_for_player(player_id, player_name, team_name, seed), db_path)
 
     log_model_training("team", 60, _TEAM_METRICS, db_path)
     log_model_training("player", 500, _PLAYER_METRICS, db_path)

@@ -95,3 +95,28 @@ def test_configure_logging_is_idempotent_and_reads_the_level(monkeypatch):
     finally:
         root.handlers[:] = saved_handlers
         root.setLevel(saved_level)
+
+
+def test_configure_logging_writes_a_rotating_file(monkeypatch, tmp_path):
+    root = logging.getLogger()
+    saved_handlers, saved_level = list(root.handlers), root.level
+    try:
+        root.handlers[:] = [h for h in root.handlers if not getattr(h, "_nba_analytics_lab_handler", False)]
+        monkeypatch.setenv("NBA_LOG_DIR", str(tmp_path))
+        monkeypatch.setattr("sys.argv", ["scripts/update_daily.py"])
+        configure_logging("INFO")
+        logging.getLogger("teste").info("linha gravada")
+        files = [
+            h
+            for h in root.handlers
+            if getattr(h, "_nba_analytics_lab_handler", False) and getattr(h, "baseFilename", None)
+        ]
+        assert len(files) == 1 and files[0].maxBytes == 5 * 1024 * 1024
+        files[0].flush()
+        assert "linha gravada" in (tmp_path / "update_daily.log").read_text(encoding="utf-8")
+    finally:
+        for handler in root.handlers:
+            if handler not in saved_handlers:
+                handler.close()
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
