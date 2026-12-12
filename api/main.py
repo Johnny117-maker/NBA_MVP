@@ -368,9 +368,10 @@ def _settle_finished() -> int:
     context = service.load_context(db_path())
     args = (context["history"], context["team_table"], service.today_et().isoformat())
     memory = tracking.predictions_path(tracker_path())
+    aliases = context["player_aliases"]
     if memory.exists():
-        tracking.settle_predictions(memory, *args)
-    return tracker.settle_bets(tracker_path(), *args)
+        tracking.settle_predictions(memory, *args, aliases)
+    return tracker.settle_bets(tracker_path(), *args, aliases)
 
 
 @app.get("/api/bets")

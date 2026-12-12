@@ -449,3 +449,36 @@ def test_cache_do_contexto_resiste_a_limpeza_concorrente(tmp_path, monkeypatch):
 
     monkeypatch.setattr(service, "_CACHE", ClearedByAnotherThread())
     assert service.load_context(tmp_path / "nba.db")["history"].empty
+
+
+def test_provisional_player_id_settles_by_the_official_id_after_reconciliation(tmp_path):
+    import sqlite3
+
+    from src.betting import service
+    from src.store import init_db
+
+    players = tracker.index_by_day(
+        pd.DataFrame([dict(player_id=1628, game_date=pd.Timestamp("2026-12-12"), pts=25.0)]), "player_id"
+    )
+    teams = tracker.index_by_day(
+        pd.DataFrame([dict(team="AAA", game_date=pd.Timestamp("2026-12-12"), pts=110, opp_pts=100)]), "team"
+    )
+    bet = dict(
+        bet_type="player",
+        player_id=-1,
+        team="AAA",
+        game_date="2026-12-12",
+        market="pts",
+        line=19.5,
+        side="Over",
+    )
+    assert tracker.resolve(bet, players, teams) == ("anulada", None)  # sem o alias: anulada para sempre
+    assert tracker.resolve(bet, players, teams, {-1: 1628}) == ("ganha", 25.0)
+
+    path = tmp_path / "nba.db"
+    init_db(path)
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO player_id_aliases VALUES (-1, 1628)")
+    db.close()
+    assert service._player_aliases(path) == {-1: 1628}
+    assert service._player_aliases(tmp_path / "nao-existe.db") == {}

@@ -136,16 +136,21 @@ def index_by_day(frame: pd.DataFrame, key: str) -> pd.DataFrame:
 
 
 def resolve(
-    bet: Mapping[str, Any], players: pd.DataFrame, teams: pd.DataFrame
+    bet: Mapping[str, Any],
+    players: pd.DataFrame,
+    teams: pd.DataFrame,
+    aliases: Mapping[int, int] | None = None,
 ) -> tuple[str, float | None] | None:
     """Status e valor real de um palpite; `None` = box score ainda não chegou.
 
-    `players` e `teams` vêm de `index_by_day` (por `player_id` e por `team`).
+    `players` e `teams` vêm de `index_by_day` (por `player_id` e por `team`). `aliases` leva o ID
+    provisório (negativo) ao oficial: depois da reconciliação o box score só existe com o oficial.
     """
     day, team_key = bet["game_date"], (bet["team"], bet["game_date"])
     if bet["bet_type"] == "player":
-        if (bet["player_id"], day) in players.index:
-            value = float(players.loc[(bet["player_id"], day), bet["market"]])
+        player = (aliases or {}).get(bet["player_id"], bet["player_id"])
+        if (player, day) in players.index:
+            value = float(players.loc[(player, day), bet["market"]])
             return _outcome(value, bet["line"], bet["side"]), value
         return ("anulada", None) if team_key in teams.index else None  # o time jogou e o atleta não entrou
     if team_key not in teams.index:
@@ -170,7 +175,13 @@ def _profit(status: str, stake: float, odds: float | None) -> float | None:
     return stake * (odds - 1) if status == "ganha" else -stake
 
 
-def settle_bets(path: str | Path, player_history: pd.DataFrame, team_games: pd.DataFrame, today: str) -> int:
+def settle_bets(
+    path: str | Path,
+    player_history: pd.DataFrame,
+    team_games: pd.DataFrame,
+    today: str,
+    aliases: Mapping[int, int] | None = None,
+) -> int:
     """Liquida apostas pendentes de dias já encerrados. Devolve quantas mudaram."""
     changed = 0
     with connect(path) as connection:
@@ -181,7 +192,7 @@ def settle_bets(path: str | Path, player_history: pd.DataFrame, team_games: pd.D
             return 0
         players, teams = index_by_day(player_history, "player_id"), index_by_day(team_games, "team")
         for bet in pending:
-            result = resolve(bet, players, teams)
+            result = resolve(bet, players, teams, aliases)
             if result is None:
                 continue  # jogo ainda não está no banco
             status, value = result

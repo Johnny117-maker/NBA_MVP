@@ -13,7 +13,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -100,7 +100,9 @@ def settle_from_database(db_path: str | Path, today: str, path: str | Path | Non
     context = load_context(db_path)
     if context["history"].empty:
         return 0
-    return settle_predictions(path, context["history"], context["team_table"], today)
+    return settle_predictions(
+        path, context["history"], context["team_table"], today, context["player_aliases"]
+    )
 
 
 def connect(path: str | Path) -> closing[sqlite3.Connection]:
@@ -191,7 +193,11 @@ def record_predictions(path: str | Path, cards: Iterable[dict], day: str, versio
 
 
 def settle_predictions(
-    path: str | Path, player_history: pd.DataFrame, team_games: pd.DataFrame, today: str
+    path: str | Path,
+    player_history: pd.DataFrame,
+    team_games: pd.DataFrame,
+    today: str,
+    aliases: Mapping[int, int] | None = None,
 ) -> int:
     """Grava o resultado das previsões de dias encerrados que já têm box score."""
     with connect(path) as connection, connection:
@@ -206,7 +212,7 @@ def settle_predictions(
         players, teams = index_by_day(player_history, "player_id"), index_by_day(team_games, "team")
         for row in pending:
             bet = dict(row)
-            result = resolve(bet, players, teams)
+            result = resolve(bet, players, teams, aliases)
             if result is None:
                 continue  # box score ainda não chegou
             status, actual = result

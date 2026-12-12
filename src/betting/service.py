@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import math
 import sqlite3
+from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
 
@@ -73,10 +74,22 @@ def load_context(db_path: str | Path) -> dict:
             "by_player": {pid: rows for pid, rows in history.groupby("player_id", sort=False)}
             if not history.empty
             else {},
+            "player_aliases": _player_aliases(path),
         }
         _CACHE.clear()
         _CACHE[key] = context
     return context
+
+
+def _player_aliases(path: Path) -> dict[int, int]:
+    """ID provisório → oficial (`entity_ids.reconcile_official_player`): liquida o que foi salvo antes."""
+    if not path.exists():
+        return {}
+    try:
+        with closing(sqlite3.connect(path, timeout=15)) as connection:
+            return dict(connection.execute("SELECT alias, canonical_id FROM player_id_aliases"))
+    except sqlite3.OperationalError:  # banco antigo ou de teste sem a tabela
+        return {}
 
 
 def team_predictions(db_path: str | Path, games: list[LiveGame], day: date) -> dict[str, dict]:
@@ -395,14 +408,16 @@ def _record(tracker_path: str | Path, cards: list[dict], day: date, calibration:
         logger.warning("Falha ao gravar a memória de previsões", exc_info=True)
 
 
-def _settle(tracker_path: str | Path, history: pd.DataFrame, table: pd.DataFrame, day: date) -> None:
+def _settle(
+    tracker_path: str | Path, history: pd.DataFrame, table: pd.DataFrame, day: date, aliases: dict[int, int]
+) -> None:
     from ..ml.tracking import predictions_path, settle_predictions
 
     path = predictions_path(tracker_path)
     if not path.exists() or history.empty:
         return
     try:
-        settle_predictions(path, history, table, day.isoformat())
+        settle_predictions(path, history, table, day.isoformat(), aliases)
     except sqlite3.Error:
         logger.warning("Falha ao liquidar a memória de previsões", exc_info=True)
 
@@ -419,7 +434,7 @@ def build_board(
     history, table = context["history"], context["team_table"]
     games = read_live_games(db_path, day.isoformat())
     day_ts = pd.Timestamp(day)
-    _settle(tracker_path, history, table, day)
+    _settle(tracker_path, history, table, day, context["player_aliases"])
 
     injury_rows, injury_state = injury_snapshot(db_path)
     bulletin_ok = bulletin_usable(injury_state)
