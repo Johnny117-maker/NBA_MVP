@@ -78,6 +78,7 @@ async def reject_foreign_writes(request: Request, call_next):
 
 BOARD_TTL_SECONDS = 120
 _board_lock = threading.Lock()
+_odds_lock = threading.Lock()
 app.include_router(ml_router)
 _board_cache: dict[str, tuple[float, dict]] = {}
 _report_cache: dict[tuple, Any] = {}
@@ -517,6 +518,16 @@ def refresh_odds() -> dict:
         raise HTTPException(
             409, "Chave da The Odds API não configurada (NBA_ODDS_API_KEY). Odds indisponíveis."
         )
+    # Uma atualização por vez: duas simultâneas gastariam créditos em dobro e uma sobrescreveria a outra.
+    if not _odds_lock.acquire(blocking=False):
+        raise HTTPException(409, "Já há uma atualização de odds em andamento.")
+    try:
+        return _refresh_odds(keys)
+    finally:
+        _odds_lock.release()
+
+
+def _refresh_odds(keys) -> dict:
     client = FeedClient(db_path(), keys)
     day = service.today_et()
     data = get_board(day)

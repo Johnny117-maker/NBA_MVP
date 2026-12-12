@@ -313,6 +313,22 @@ def test_falha_parcial_nas_odds_nao_apaga_cotacoes_anteriores(client, monkeypatc
     assert [q for q in after if q["kind"] == "player"] == [new_prop]  # props deram certo: substituídas
 
 
+def test_atualizacao_de_odds_simultanea_responde_409_sem_gastar_creditos(client, monkeypatch):
+    from types import SimpleNamespace
+
+    def nao_chamar(*_args):
+        raise AssertionError("não deveria consultar a The Odds API")
+
+    monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
+    monkeypatch.setattr(main, "fetch_game_odds", nao_chamar)
+    assert main._odds_lock.acquire(blocking=False)
+    try:
+        response = client.post("/api/odds/refresh")
+    finally:
+        main._odds_lock.release()
+    assert response.status_code == 409 and "andamento" in response.json()["detail"]
+
+
 def test_id_de_card_malformado_responde_422(client):
     body = {"card_id": "abc", "kind": "simulado", "stake": 1}  # corpo válido: só o id está malformado
     assert client.post("/api/bets", json=body).status_code == 422
