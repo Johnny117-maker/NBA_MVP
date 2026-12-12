@@ -138,6 +138,7 @@ def test_jogo_encerrado_sem_box_score_e_consultado_de_novo(tmp_path, monkeypatch
     now = datetime(2026, 12, 4, 17, tzinfo=UTC)
     set_state(path, "archive_next", now.timestamp() + 3600)
     monkeypatch.setattr("src.season_sync.utc_now", lambda: now)
+    monkeypatch.setattr("src.live_store.utc_now", lambda: now)  # a limpeza de 7 dias usa o relógio
     monkeypatch.setattr("src.analysis_archive.run_daily_analysis", lambda _: {})
     # 02/12 encerrado sem jogadores (box score ainda não saíra); 01/12 completo não volta a ser pedido.
     save_live_games(path, [LiveGame("g2", "ESPN", "2026-12-02", "2026-27", "BOS", "NYK", "final", "x")])
@@ -190,6 +191,7 @@ def test_monitor_completa_pelo_nba_api_o_que_a_espn_nao_trouxe(tmp_path, monkeyp
     now = datetime(2026, 12, 4, 17, tzinfo=UTC)
     set_state(path, "archive_next", now.timestamp() + 3600)
     monkeypatch.setattr("src.season_sync.utc_now", lambda: now)
+    monkeypatch.setattr("src.live_store.utc_now", lambda: now)  # a limpeza de 7 dias usa o relógio
     monkeypatch.setattr("src.analysis_archive.run_daily_analysis", lambda _: {})
     final = LiveGame("g2", "ESPN", "2026-12-02", "2026-27", "BOS", "NYK", "final", "x")
     save_live_games(path, [final])
