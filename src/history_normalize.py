@@ -212,9 +212,13 @@ def _import_current_shots(db_path: str | Path, shots: pd.DataFrame) -> int:
     home = shots["home_team_abbreviation"].map(team_code).map(TEAM_ABBREVIATION_TO_NAME)
     away = shots["away_team_abbreviation"].map(team_code).map(TEAM_ABBREVIATION_TO_NAME)
     shots["game_id"] = [
-        canonical.get((day, h, a), gid)
-        for day, h, a, gid in zip(shots["game_date"], home, away, shots["game_id"], strict=True)
+        canonical.get((day, h, a)) for day, h, a in zip(shots["game_date"], home, away, strict=True)
     ]
+    # Jogo ainda fora de `games` fica para a próxima normalização (que relê a temporada inteira):
+    # gravá-lo com o id NBA duplicava os arremessos quando o jogo entrava depois com o id canônico.
+    shots = shots.loc[shots["game_id"].notna()].copy()
+    if shots.empty:
+        return 0
     shots["player_id"] = shots["person_id"].astype(int)
     shots["player_name"] = shots["player_id"].map(names).fillna(shots["player_name"])
     shots["game_event_id"] = shots["action_number"].astype(int)

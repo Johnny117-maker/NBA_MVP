@@ -300,3 +300,60 @@ def test_normalized_team_boxes_preserve_unavailable_paint_and_phase():
     assert len(normalized) == 2
     assert normalized.phase.eq("Playoffs").all()
     assert normalized.paint.isna().all()
+
+
+def test_current_shots_wait_for_the_canonical_game_instead_of_duplicating(tmp_path, monkeypatch):
+    import sqlite3
+
+    from src import history_normalize
+
+    monkeypatch.setattr(history_normalize, "current_season", lambda: "2026-27")
+    path = tmp_path / "nba.db"
+    init_db(path)
+    base = dict(
+        action_number=1,
+        is_field_goal=1,
+        team_tricode="BOS",
+        team_id=1610612738,
+        person_id=1628369,
+        player_name="Fixture Player",
+        x_legacy=0,
+        y_legacy=20,
+        shot_result="Made",
+        shot_value=2,
+        period=1,
+        clock="PT05M12.00S",
+        sub_type="Layup",
+        shot_distance=2,
+    )
+    pbp = pd.DataFrame([{**base, "game_id": "0022600001"}, {**base, "game_id": "0022600002"}])
+    schedule = pd.DataFrame(
+        [
+            dict(game_id=gid, game_date=day, home_team_abbreviation="BOS", away_team_abbreviation="NYK")
+            for gid, day in (("0022600001", "2026-11-01"), ("0022600002", "2026-11-03"))
+        ]
+    )
+
+    def add_game(game_id, day):
+        with sqlite3.connect(path) as db:
+            db.execute(
+                "INSERT INTO games VALUES (?,?,?,?,?,?,?)",
+                (game_id, day, "2026-27", "Boston Celtics", "New York Knicks", 100, 90),
+            )
+        db.close()
+
+    def shot_ids():
+        with sqlite3.connect(path) as db:
+            rows = sorted(r[0] for r in db.execute("SELECT game_id FROM player_shots"))
+        db.close()
+        return rows
+
+    add_game("espn:1", "2026-11-01")
+    _, shots = normalize_pbp_zones(pbp, schedule, 2027)
+    history_normalize._import_current_shots(path, shots)
+    assert shot_ids() == ["espn:1"]  # o jogo 2 ainda não existe: nada gravado com o id NBA
+
+    add_game("espn:2", "2026-11-03")
+    _, shots = normalize_pbp_zones(pbp, schedule, 2027)
+    history_normalize._import_current_shots(path, shots)
+    assert shot_ids() == ["espn:1", "espn:2"]  # sem duplicata do jogo 1 nem cópia com id NBA
