@@ -71,3 +71,6 @@ coverage.xml
 
 # Artefatos do motor de aprendizado (gerados por scripts/ml_train.py)
 data/ml/
+
+# Backups locais gerados por scripts/backup_data.py
+backups/
