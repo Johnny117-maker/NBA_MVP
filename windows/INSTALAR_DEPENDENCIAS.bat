@@ -8,12 +8,12 @@ echo  NBA Analytics Lab - Instalador de dependencias
 echo ============================================================
 echo.
 echo Este script cria o ambiente virtual .venv e instala os pacotes
-echo listados em requirements.txt. E necessario ter Python instalado
+echo listados em requirements-api.txt (app + API). E necessario ter Python instalado
 echo e acesso a internet para baixar os pacotes.
 echo.
 
-if not exist "requirements.txt" (
-    echo [ERRO] O arquivo requirements.txt nao foi encontrado.
+if not exist "requirements-api.txt" (
+    echo [ERRO] O arquivo requirements-api.txt nao foi encontrado.
     echo Extraia todos os arquivos do ZIP e execute este BAT na pasta raiz.
     goto :fail
 )
@@ -77,8 +77,8 @@ if errorlevel 1 (
 )
 
 echo.
-echo Baixando e instalando as dependencias de requirements.txt...
-".venv\Scripts\python.exe" -m pip install -r requirements.txt
+echo Baixando e instalando as dependencias de requirements-api.txt (inclui requirements.txt)...
+".venv\Scripts\python.exe" -m pip install -r requirements-api.txt
 if errorlevel 1 (
     echo.
     echo [ERRO] A instalacao das dependencias falhou.
