@@ -56,7 +56,9 @@ def get_state(db_path: str | Path, key: str, default=None):
     return json.loads(row[0]) if row else default
 
 
-def acquire_lease(db_path: str | Path, owner: str, ttl: int = 180) -> bool:
+def acquire_lease(db_path: str | Path, owner: str, ttl: int = 1800) -> bool:
+    """Trava do monitor. Dono morto é detectado pelo PID; o TTL só cobre um processo travado,
+    por isso é longo: um ciclo lento (nba_api, retreino) não pode perder a trava no meio."""
     now = utc_now().timestamp()
     with connect_state(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")

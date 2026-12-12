@@ -474,3 +474,14 @@ def test_placar_da_espn_traz_os_jogadores_do_box_score(tmp_path, monkeypatch):
 
     games = fetch_public_live(Client(), date(2026, 10, 28), "ESPN")
     assert len(games) == 1 and games[0].players and games[0].players[0].stats["pts"] == 11
+
+
+def test_slow_running_cycle_keeps_its_lease(tmp_path, monkeypatch):
+    from datetime import timedelta
+
+    path = tmp_path / "nba.db"
+    start = datetime(2026, 12, 12, 20, tzinfo=UTC)
+    monkeypatch.setattr("src.live_store.utc_now", lambda: start)
+    assert acquire_lease(path, f"{os.getpid()}:lento")
+    monkeypatch.setattr("src.live_store.utc_now", lambda: start + timedelta(minutes=10))
+    assert not acquire_lease(path, "outro-monitor")  # ciclo de 10 min ainda vivo: a trava continua dele
