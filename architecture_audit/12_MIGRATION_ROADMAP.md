@@ -2,6 +2,23 @@
 
 Cenário B, em etapas pequenas, reversíveis e entregáveis uma a uma. Esforços são **estimativas** para 1 desenvolvedor; nada aqui foi executado. Itens marcados 🔒 alteram dados reais ou configuração externa e **exigem autorização explícita** (regras do projeto e da auditoria).
 
+## Andamento (atualizado em 2026-12-13)
+
+| Item | Estado | Commit |
+|---|---|---|
+| Backup diário (bet_tracker, predictions, registry, nba_analysis) | feito; roda no fim de `ATUALIZAR_DIARIO.bat` | 5789ba9 |
+| Instalador com a API | feito | bcd94e1 |
+| Log em arquivo com rotação | feito | a98fa75, fa82148 |
+| DATA-01: import sem duplicar + autocorreção | feito; 39 099 linhas apagadas de `nba.db` com backup (`backups/2026-12-12-antes-dedup`). A base do Release não tem arremessos | f023db6, 3b229bc |
+| Uma atualização de odds por vez | feito | 132f652 |
+| Lease do monitor (TTL 30 min com detecção por PID, em vez de renovação) | feito | 1c06af8 |
+| Liquidação segue `player_id_aliases` | feito (preventivo: ainda não há alias gravado) | c35328b |
+| WAL em `nba.db` e `nba_sync` | feito (operação única, sem código) | — |
+| Tarefa diária no Agendador | criada e executada uma vez (código 0) | — |
+| Conexões de estado fecham; poda de `odds_board` (7 dias) | feito | 1a383d0 |
+| `/api/health` leve | adiado: nada consome a rota | — |
+| Liquidação fora dos GETs | **aguarda decisão do dono** (muda quando a aposta aparece fechada) | — |
+
 ## 0. Ajustes após a revisão independente ("B enxuto") — prevalecem sobre as tabelas abaixo
 
 1. **DATA-01 vira P0 e entra na Etapa 0**: corrigir `history_normalize._import_current_shots` e, 🔒 com backup, apagar as 39 099 linhas duplicadas. **Não depende** do crosswalk de jogos (o mapa data/casa/visitante já existe). Verificar também se `nba-full.tar.gz` do Release carrega a duplicação.
