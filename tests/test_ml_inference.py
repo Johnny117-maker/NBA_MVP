@@ -62,6 +62,9 @@ def test_lookup_so_linhas_de_meio_ponto():
     assert inference.lookup(state, 7, "pts", 2.0) is None  # linha inteira: método atual
     assert inference.lookup(state, 7, "pts", 9.5) is None  # fora da grade
     assert inference.lookup(state, 8, "pts", 1.5) is None
+    traded = {"players": {"7|pts": state["players"]["7|pts"] | {"team": "BOS"}}}
+    assert inference.lookup(traded, 7, "pts", 1.5, "BOS")["over"] == 0.9
+    assert inference.lookup(traded, 7, "pts", 1.5, "NYK") is None  # trocado: projeção do time antigo
 
 
 @pytest.fixture
@@ -90,6 +93,8 @@ def test_projecao_do_dia_com_ids_da_nba(tmp_path, small_policy):
     assert report["markets"]["pts"]["selected"] == "ridge"
     assert report["players"] and all(k.endswith("|pts") for k in report["players"])
     assert {int(k.split("|")[0]) for k in report["players"]} <= set(range(1001, 1007))
+    game = _game(day.isoformat())
+    assert {item["team"] for item in report["players"].values()} <= {game.home, game.away}
     for item in report["players"].values():
         over = np.array(item["over"])
         assert np.isfinite(item["mean"]) and item["low"] <= item["mean"] <= item["high"] + 1

@@ -245,18 +245,25 @@ def project_day(
                 "ece": model["gates"]["probability"]["ece_candidate"],
             },
         }
-        for player_id, mean in zip(targets["player_id"], policy["mean"], strict=True):
+        for player_id, team, mean in zip(targets["player_id"], targets["team"], policy["mean"], strict=True):
             if np.isfinite(mean):
-                report["players"][f"{links[int(player_id)]}|{market}"] = _projection(policy, float(mean))
+                # O time da projeção: jogador trocado ainda sem jogo pelo time novo foi projetado no antigo.
+                key = f"{links[int(player_id)]}|{market}"
+                report["players"][key] = _projection(policy, float(mean)) | {"team": team}
     return report
 
 
-def lookup(state: dict | None, player_id: int, market: str, line: float) -> dict | None:
-    """Projeção do modelo para uma linha de meio ponto. Linha inteira ou fora da grade: método atual."""
+def lookup(
+    state: dict | None, player_id: int, market: str, line: float, team: str | None = None
+) -> dict | None:
+    """Projeção do modelo para uma linha de meio ponto. Linha inteira, fora da grade ou de outro time
+    (jogador trocado, projetado pelo elenco antigo da ESPN): método atual."""
     if not state:
         return None
     item = (state.get("players") or {}).get(f"{player_id}|{market}")
     if item is None or line != np.floor(line) + 0.5 or int(line) >= len(item["over"]):
+        return None
+    if team is not None and item.get("team") not in (None, team):
         return None
     over = item["over"][int(line)]
     return {"mean": item["mean"], "low": item["low"], "high": item["high"], "over": over, "under": 1 - over}

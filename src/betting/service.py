@@ -299,10 +299,12 @@ CURRENT_METHOD = {
 }
 
 
-def _ml_projection(state: dict | None, player_id: int, market: str, line: float) -> dict | None:
+def _ml_projection(
+    state: dict | None, player_id: int, market: str, line: float, team: str | None = None
+) -> dict | None:
     from ..ml.inference import lookup
 
-    found = lookup(state, player_id, market, line)
+    found = lookup(state, player_id, market, line, team)
     info = ((state or {}).get("markets") or {}).get(market)
     if found is None or info is None:
         return None
@@ -536,7 +538,9 @@ def build_board(
                                 ctx,
                                 movements.get(mv_key),
                                 calibration,
-                                _ml_projection(ml_state, player["player_id"], market, quote["line"]),
+                                _ml_projection(
+                                    ml_state, player["player_id"], market, quote["line"], player["team"]
+                                ),
                             )
                             card["rest_days"] = rest.get(player["team"])
                             game_cards.append(card)
@@ -546,7 +550,7 @@ def build_board(
                         and status not in grading.OUT_STATUSES
                     ):
                         line = math.floor(prior["reference_mean"]) + 0.5
-                        ml = _ml_projection(ml_state, player["player_id"], market, line)
+                        ml = _ml_projection(ml_state, player["player_id"], market, line, player["team"])
                         probs = side_probabilities(prior["mean"], prior["shape"], line)
                         over = ml["over"] if ml else calibrate_over(probs["over"], calibration)
                         side = "Over" if over >= 1 - over - (0 if ml else probs["push"]) else "Under"
