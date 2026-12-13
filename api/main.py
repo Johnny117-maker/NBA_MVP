@@ -110,7 +110,6 @@ def get_board(day: date | None = None, refresh: bool = False) -> dict:
         cached = _board_cache.get(key)
         if cached and not refresh and time.monotonic() - cached[0] < BOARD_TTL_SECONDS:
             return cached[1]
-        _settle_finished()
         board = clean(service.build_board(db_path(), tracker_path(), day))
         _board_cache[key] = (time.monotonic(), board)
         return board
@@ -151,7 +150,6 @@ def overview() -> dict:
     for card in data["cards"]:
         counts[card["grade"]] += 1
     top = [c for c in data["cards"] if GRADE_RANK[c["grade"]] <= GRADE_RANK["Oportunidade moderada"]][:3]
-    _settle_finished()
     bets = tracker.list_bets(tracker_path())
     return {
         "day": data["day"],
@@ -363,7 +361,7 @@ def parlay(body: ParlayIn) -> dict:
 def _settle_finished() -> int:
     """Fecha os registros do Tracker e confere as previsões do motor com o box score. Barato sem pendentes.
 
-    Roda ao abrir o board, o Tracker e o painel de modelos. Devolve quantos registros do Tracker fecharam.
+    Só no botão "liquidar" (POST /api/bets/settle); a tarefa diária faz o mesmo. GETs não gravam resultados.
     """
     context = service.load_context(db_path())
     args = (context["history"], context["team_table"], service.today_et().isoformat())
@@ -378,7 +376,6 @@ def _settle_finished() -> int:
 def bets(kind: str | None = None) -> list[dict]:
     if kind is not None and kind not in tracker.KINDS:
         raise HTTPException(422, "Tipo inválido.")
-    _settle_finished()
     return clean(tracker.list_bets(tracker_path(), kind).to_dict("records"))
 
 
@@ -438,7 +435,6 @@ def settle() -> dict:
 
 @app.get("/api/bets/metrics")
 def bet_metrics(kind: str | None = None) -> dict:
-    _settle_finished()
     return clean(tracker.metrics(tracker.list_bets(tracker_path(), kind)))
 
 

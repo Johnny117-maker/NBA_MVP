@@ -336,24 +336,29 @@ def test_id_de_card_malformado_responde_422(client):
     assert client.post("/api/bets", json=body).status_code == 422
 
 
-def test_tracker_fecha_sozinho_os_jogos_encerrados(client):
+def test_tracker_so_fecha_no_botao_ou_na_tarefa_diaria(client):
+    from src import daily_update
     from src.betting import tracker
 
     history = service.load_context(main.db_path())["history"]
     game = history.sort_values("game_date").iloc[-1]  # jogo já no box score, de um dia anterior
     day = game["game_date"].date().isoformat()
-    tracker.add_bet(
-        main.tracker_path(),
-        dict(game_date=day, game_key=f"{day}:x", matchup="m", kind="simulado", bet_type="player",
-             market="pts", side="Over", line=0.5, selection="x", player_id=int(game["player_id"]),
-             team=game["team"], probability=0.6, stake=1, odds=2.0),
-    )  # fmt: skip
-    bet = client.get("/api/bets").json()[0]  # só abrir o Tracker já fecha, sem clicar em liquidar
-    assert bet["status"] in {"ganha", "perdida"} and bet["result_value"] == game["pts"]
+    bet = dict(game_date=day, game_key=f"{day}:x", matchup="m", kind="simulado", bet_type="player",
+               market="pts", side="Over", line=0.5, selection="x", player_id=int(game["player_id"]),
+               team=game["team"], probability=0.6, stake=1, odds=2.0)  # fmt: skip
+    tracker.add_bet(main.tracker_path(), bet)
+    client.get("/api/board"), client.get("/api/overview"), client.get("/api/bets/metrics")
+    assert client.get("/api/bets").json()[0]["status"] == "pendente"  # abrir telas não grava resultado
+    assert client.post("/api/bets/settle").json() == {"settled": 1}  # botão "liquidar"
+    assert client.get("/api/bets").json()[0]["result_value"] == game["pts"]
     assert client.post("/api/bets/settle").json() == {"settled": 0}  # nada fica para fechar de novo
 
+    tracker.add_bet(main.tracker_path(), bet | {"kind": "apostado"})  # a tarefa diária também fecha
+    today = service.today_et().isoformat()
+    assert daily_update._settle_tracker(main.db_path(), today) == 1
 
-def test_painel_de_modelos_confere_as_previsoes_sozinho(client):
+
+def test_painel_de_modelos_so_confere_no_botao_liquidar(client):
     from src.ml import tracking
     from tests.test_ml_tracking import VERSIONS, _card
 
@@ -362,7 +367,9 @@ def test_painel_de_modelos_confere_as_previsoes_sozinho(client):
     card = _card(player_id=int(game["player_id"]), team=game["team"], game_key=f"{day}:x", line=0.5)
     memory = tracking.predictions_path(main.tracker_path())
     tracking.record_predictions(memory, [card], day, VERSIONS)
-    client.get("/api/ml/performance")  # só abrir o painel confere com o box score
+    client.get("/api/ml/performance")  # abrir o painel não grava resultado
+    assert tracking.load_predictions(memory)["status"].eq("pendente").all()
+    client.post("/api/bets/settle")  # o botão "liquidar" confere as previsões também
     settled = tracking.load_predictions(memory).set_index("game_key").loc[f"{day}:x"]
     assert settled["status"] == "liquidada" and settled["actual"] == game["pts"]
 

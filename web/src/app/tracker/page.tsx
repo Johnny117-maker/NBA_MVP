@@ -83,7 +83,7 @@ export default function TrackerPage() {
       <PageHeader
         eyebrow="Bet Tracker"
         title="Histórico de palpites"
-        description="Apostas reais, simuladas e palpites não apostados ficam separados. A liquidação usa o box score oficial."
+        description="Apostas reais, simuladas e palpites não apostados ficam separados. A liquidação usa o box score oficial e roda na atualização diária ou neste botão."
         actions={<button onClick={settle} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-sm hover:bg-accent"><CheckCheck className="size-4" aria-hidden /> Liquidar encerrados</button>}
       />
       {message && <p className="rounded-lg border border-border bg-card px-3 py-2 text-sm">{message}</p>}

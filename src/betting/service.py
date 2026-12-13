@@ -411,20 +411,6 @@ def _record(tracker_path: str | Path, cards: list[dict], day: date, calibration:
         logger.warning("Falha ao gravar a memória de previsões", exc_info=True)
 
 
-def _settle(
-    tracker_path: str | Path, history: pd.DataFrame, table: pd.DataFrame, day: date, aliases: dict[int, int]
-) -> None:
-    from ..ml.tracking import predictions_path, settle_predictions
-
-    path = predictions_path(tracker_path)
-    if not path.exists() or history.empty:
-        return
-    try:
-        settle_predictions(path, history, table, day.isoformat(), aliases)
-    except sqlite3.Error:
-        logger.warning("Falha ao liquidar a memória de previsões", exc_info=True)
-
-
 def build_board(
     db_path: str | Path,
     tracker_path: str | Path,
@@ -437,7 +423,6 @@ def build_board(
     history, table = context["history"], context["team_table"]
     games = read_live_games(db_path, day.isoformat())
     day_ts = pd.Timestamp(day)
-    _settle(tracker_path, history, table, day, context["player_aliases"])
 
     injury_rows, injury_state = injury_snapshot(db_path)
     bulletin_ok = bulletin_usable(injury_state)

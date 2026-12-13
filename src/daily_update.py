@@ -71,6 +71,24 @@ def last_game_day(db_path: str | Path) -> str | None:
     return str(value) if value else None
 
 
+def _settle_tracker(db_path: str | Path, today: str) -> int:
+    import os
+
+    from .betting import tracker
+    from .betting.service import load_context
+
+    # Ao lado do banco recebido (nunca o arquivo real quando o banco é de teste), como as previsões.
+    path = Path(os.environ.get("NBA_TRACKER_PATH") or Path(db_path).with_name("bet_tracker.sqlite"))
+    if not path.exists():
+        return 0
+    context = load_context(db_path)
+    if context["history"].empty:
+        return 0
+    return tracker.settle_bets(
+        path, context["history"], context["team_table"], today, context["player_aliases"]
+    )
+
+
 def run_daily_update(
     db_path: str | Path,
     keys: ApiKeys | None = None,
@@ -130,6 +148,12 @@ def run_daily_update(
     except (sqlite3.Error, OSError, ValueError, KeyError):
         # Idem: a memória de previsões é liquidada de novo na próxima execução.
         report["predictions_settled"] = 0
+
+    try:
+        # Apostas do Tracker fecham aqui e no botão "liquidar" (POST /api/bets/settle), não ao abrir telas.
+        report["bets_settled"] = _settle_tracker(db_path, utc_now().astimezone(EASTERN).date().isoformat())
+    except (sqlite3.Error, OSError, ValueError, KeyError):
+        report["bets_settled"] = 0
 
     report["status"] = (
         "source_unavailable"

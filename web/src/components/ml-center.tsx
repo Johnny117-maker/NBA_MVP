@@ -295,7 +295,7 @@ export function MlCenter() {
       <Section title="Desempenho prospectivo (previsões registradas antes dos jogos)" hint={data.prospective.first_day ? `desde ${shortDate(data.prospective.first_day)}` : undefined}>
         {data.prospective.settled === 0 ? (
           <EmptyState title={`${data.prospective.recorded.toLocaleString("pt-BR")} previsões registradas, nenhuma liquidada ainda`}>
-            A memória de previsões começou agora. Os resultados entram automaticamente quando os box scores chegam; sem amostra, nenhum número é exibido.
+            A memória de previsões começou agora. Os resultados entram na atualização diária (07:00 e 12:00) ou no botão “Liquidar encerrados” do Tracker; sem amostra, nenhum número é exibido.
           </EmptyState>
         ) : (
           <div className="overflow-x-auto rounded-xl border border-border bg-card">
