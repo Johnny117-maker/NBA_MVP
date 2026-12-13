@@ -25,12 +25,15 @@ from ..betting.service import ML_STATE_PREFIX as STATE_PREFIX
 from ..entity_ids import normalized_name
 from ..live_types import LiveGame
 from . import calibration as cal
+from . import tracking
 from .features import build_features, production_features
 from .models import LEARNERS, fit_predict
 from .registry import production_model
 from .walkforward import VALIDATION_ROWS
 
 GRID_PADDING = 12  # linhas de meio ponto até ~3× a média + 12
+# 2º estágio, nas linhas reais da casa: mínimo de pares liquidados e fração final das datas de teste.
+RECAL_MIN, RECAL_HOLDOUT, RECAL_MIN_DATES = 300, 0.3, 5
 _started: set[tuple[str, str]] = set()
 _started_lock = threading.Lock()
 
@@ -124,12 +127,80 @@ def _code_fingerprint() -> bytes:
         return b""
 
 
-def fit_fingerprint(rows: pd.DataFrame, columns: list[str], stat: str) -> str:
-    """Identifica o ajuste do dia: as sementes são fixas, então mesmos dados + mesmo código = mesmo modelo."""
+def fit_fingerprint(
+    rows: pd.DataFrame, columns: list[str], stat: str, recalibration: dict | None = None
+) -> str:
+    """Identifica o ajuste do dia: as sementes são fixas, então mesmos dados + mesmo código = mesmo modelo.
+    A recalibração nas linhas reais só entra quando aplicada (sem ela, as probabilidades não mudam)."""
     digest = hashlib.sha256(_code_fingerprint())
     data = rows[["game_id", "player_id", "game_date", stat, f"ref_{stat}", *columns]]  # ref: calibração
     digest.update(pd.util.hash_pandas_object(data, index=False).to_numpy().tobytes())
+    if recalibration and recalibration["applied"]:
+        digest.update(f"{recalibration['n']}|{recalibration['last_date']}|{recalibration['method']}".encode())
     return digest.hexdigest()[:12]
+
+
+def real_line_sample(predictions: pd.DataFrame | None, market: str, day: date) -> pd.DataFrame:
+    """Previsões liquidadas do motor nas linhas cotadas da casa, antes do dia projetado: uma por
+    seleção (a última antes do início do jogo), com a P(over) do modelo e o que aconteceu."""
+    if predictions is None or predictions.empty:
+        return pd.DataFrame(columns=["game_date", "p_over", "over"])
+    rows = predictions.loc[
+        predictions["market"].eq(market)
+        & predictions["model"].astype(str).str.startswith("ml-")
+        & predictions["odds"].gt(1)
+        & predictions["outcome"].isin(["WIN", "LOSS"])
+        & predictions["game_date"].lt(day.isoformat())  # nada do próprio dia nem do futuro
+    ]
+    tipoff = pd.to_datetime(rows["tipoff"], utc=True, errors="coerce")
+    rows = tracking.latest_selections(
+        rows.loc[tipoff.isna() | pd.to_datetime(rows["created_at"], utc=True).lt(tipoff)]
+    )
+    # Antes da recalibração (raw_probability); registros antigos do motor só têm a servida, que era a mesma.
+    base = pd.to_numeric(rows["raw_probability"]).fillna(rows["probability"]).to_numpy(float)
+    over_side = rows["side"].eq("Over").to_numpy()
+    won = rows["outcome"].eq("WIN").to_numpy()
+    return pd.DataFrame(
+        {
+            "game_date": rows["game_date"].to_numpy(),
+            "p_over": np.where(over_side, base, 1 - base),
+            "over": np.where(over_side, won, ~won).astype(float),
+        }
+    ).sort_values("game_date", kind="stable")
+
+
+def fit_recalibration(sample: pd.DataFrame) -> tuple[cal.Calibrator | None, dict]:
+    """2º estágio: P(over) do modelo → resultado real nas linhas da casa. Só vale com `RECAL_MIN` pares em
+    `RECAL_MIN_DATES` datas e se melhorar o Brier nas datas mais recentes (ajustando só nas anteriores) além
+    do que a sorte explica: ganho pareado > 2 erros-padrão, o mesmo critério do alarme do painel."""
+    dates = sorted(sample["game_date"].unique())
+    info: dict = {
+        "n": len(sample),
+        "dates": len(dates),
+        "last_date": dates[-1] if dates else None,
+        "applied": False,
+        "method": None,
+        "brier_before": None,
+        "brier_after": None,
+    }
+    if len(sample) < RECAL_MIN or len(dates) < RECAL_MIN_DATES:
+        reason = f"Menos de {RECAL_MIN} linhas reais liquidadas ou de {RECAL_MIN_DATES} datas"
+        return None, info | {"reason": reason}
+    test = sample["game_date"].isin(dates[-max(1, round(len(dates) * RECAL_HOLDOUT)) :]).to_numpy()
+    p, y = sample["p_over"].to_numpy(float), sample["over"].to_numpy(float)
+    calibrator, _ = cal.choose_calibrator(p[~test], y[~test])
+    before, after = cal.brier(p[test], y[test]), cal.brier(calibrator.predict(p[test]), y[test])
+    info |= {
+        "method": calibrator.method,
+        "test_n": int(test.sum()),
+        "brier_before": before,
+        "brier_after": after,
+    }
+    gain = (p[test] - y[test]) ** 2 - (calibrator.predict(p[test]) - y[test]) ** 2
+    se = float(gain.std(ddof=1) / np.sqrt(len(gain))) if len(gain) > 1 else np.inf
+    if calibrator.method == "identity" or gain.mean() <= 2 * se:
+        return None, info | {"reason": "Não melhorou o Brier nas datas mais recentes além da sorte"}
+    return cal.Calibrator(calibrator.method).fit(p, y), info | {"applied": True}
 
 
 def _fit_policy(rows: pd.DataFrame, future: pd.DataFrame, columns: list[str], stat: str) -> dict:
@@ -169,12 +240,11 @@ def _projection(policy: dict, mean: float) -> dict:
     low = int(np.argmax(cdf >= 0.1)) if (cdf >= 0.1).any() else 0
     high = int(np.argmax(cdf >= 0.9)) if (cdf >= 0.9).any() else size - 1
     over = np.clip(policy["over"](means, lines), 0.001, 0.999)
-    return {
-        "mean": float(mean),
-        "low": float(low),
-        "high": float(high),
-        "over": [round(float(p), 4) for p in over],
-    }
+    item: dict = {"mean": float(mean), "low": float(low), "high": float(high)}
+    if policy.get("recalibration") is not None:  # guarda a de 1º estágio: é a entrada do ajuste de amanhã
+        item["base_over"] = [round(float(p), 4) for p in over]
+        over = np.clip(policy["recalibration"].predict(over), 0.001, 0.999)
+    return item | {"over": [round(float(p), 4) for p in over]}
 
 
 def project_day(
@@ -184,8 +254,10 @@ def project_day(
     day: date,
     registry_path: str | Path,
     markets: Iterable[str],
+    predictions: pd.DataFrame | None = None,
 ) -> dict:
-    """Projeções do dia por (id NBA, mercado) e um relatório do que ficou de fora e por quê."""
+    """Projeções do dia por (id NBA, mercado) e um relatório do que ficou de fora e por quê.
+    `predictions`: memória de previsões (`tracking.load_predictions`), para recalibrar nas linhas reais."""
     approved = {m: model for m in markets if (model := production_model(registry_path, m))}
     report: dict = {
         "day": day.isoformat(),
@@ -233,13 +305,15 @@ def project_day(
             )
             continue
         policy = _fit_policy(rows, targets, columns, market)
+        policy["recalibration"], recalibration = fit_recalibration(real_line_sample(predictions, market, day))
         report["markets"][market] = {
             "model_id": model["id"],
             "version": model["version"],
-            "fit": fit_fingerprint(rows, columns, market),
+            "fit": fit_fingerprint(rows, columns, market, recalibration),
             "selected": policy["selected"],
             "distribution": policy["distribution"],
             "calibrator": policy["calibrator"],
+            "recalibration": recalibration,
             "features": columns,
             "validation_mae": policy["validation_mae"],
             "train_period": policy["train_period"],
@@ -273,7 +347,15 @@ def lookup(
     if team is not None and item.get("team") not in (None, team):
         return None
     over = item["over"][int(line)]
-    return {"mean": item["mean"], "low": item["low"], "high": item["high"], "over": over, "under": 1 - over}
+    base = item["base_over"][int(line)] if "base_over" in item else over
+    return {
+        "mean": item["mean"],
+        "low": item["low"],
+        "high": item["high"],
+        "over": over,
+        "under": 1 - over,
+        "base_over": base,  # antes da recalibração nas linhas reais
+    }
 
 
 def run_projections(db_path: str | Path, day: date, download: bool = True) -> dict:
@@ -298,6 +380,7 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
         day,
         registry_path,
         PROP_MARKETS,
+        tracking.load_predictions(tracking.database_predictions_path(db_path)) if games else None,
     )
     set_state(db_path, STATE_PREFIX + day.isoformat(), report)
     with connect_state(db_path) as connection:  # ~1 MB por dia: só o dia atual é útil ao board

@@ -253,7 +253,8 @@ def test_card_usa_projecao_do_modelo_aprovado(client):
     over_card = next(c for c in cards if c["selection"] == "Jogador 1" and c["side"] == "Over")
     under_card = next(c for c in cards if c["selection"] == "Jogador 1" and c["side"] == "Under")
     assert over_card["model"]["source"] == "ml" and over_card["projection"] == 19.0
-    assert over_card["raw_probability"] is None  # o motor não grava probabilidade bruta
+    # Sem recalibração nas linhas reais, a P de 1º estágio é a servida.
+    assert over_card["raw_probability"] == pytest.approx(0.61)
     assert over_card["probability"] == pytest.approx(0.61) and over_card["push_probability"] == 0
     assert under_card["probability"] == pytest.approx(0.39)
     assert over_card["expected_value"] == pytest.approx(0.61 * 1.95 - 1)

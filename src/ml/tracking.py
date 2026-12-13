@@ -97,13 +97,18 @@ def predictions_path(tracker_path: str | Path | None = None) -> Path:
     return Path(tracker_path).with_name("predictions.sqlite")
 
 
+def database_predictions_path(db_path: str | Path) -> Path:
+    """Ao lado do banco recebido (nunca o arquivo real quando o banco é de teste)."""
+    return predictions_path(
+        os.environ.get("NBA_TRACKER_PATH") or Path(db_path).with_name("bet_tracker.sqlite")
+    )
+
+
 def settle_from_database(db_path: str | Path, today: str, path: str | Path | None = None) -> int:
     """Liquida a memória usando o histórico do banco principal (usado pela atualização diária)."""
     from ..betting.service import load_context
 
-    # Ao lado do banco recebido (nunca o arquivo real quando o banco é de teste).
-    tracker = os.environ.get("NBA_TRACKER_PATH") or Path(db_path).with_name("bet_tracker.sqlite")
-    path = Path(path) if path else predictions_path(tracker)
+    path = Path(path) if path else database_predictions_path(db_path)
     if not path.exists():
         return 0
     context = load_context(db_path)
@@ -248,3 +253,13 @@ def load_predictions(path: str | Path) -> pd.DataFrame:
         )
     frame["status"] = frame["outcome"].map(lambda o: "pendente" if o is None or pd.isna(o) else "liquidada")
     return frame
+
+
+def latest_selections(frame: pd.DataFrame) -> pd.DataFrame:
+    """Uma previsão por seleção (jogo, jogador, mercado, linha): cada atualização de odds grava uma
+    linha nova, e os dois lados da linha são gravados. Vale a última e, nela, o lado favorecido."""
+    return (
+        frame.sort_values(["created_at", "probability"])
+        .groupby(["game_key", "player_id", "market", "line"], dropna=False)
+        .tail(1)
+    )

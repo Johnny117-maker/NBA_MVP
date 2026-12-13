@@ -273,7 +273,8 @@ def _player_card(
         "high": probs["high"],
         "difference": mean - line,
         "probability": p,
-        "raw_probability": None if ml else raw,  # o motor só grava a probabilidade já calibrada
+        # Motor: a P antes da recalibração nas linhas reais (entrada do ajuste do dia seguinte).
+        "raw_probability": (ml["base_over"] if side == "Over" else 1 - ml["base_over"]) if ml else raw,
         "calibrated": bool(ml) or calibration is not None,
         "push_probability": probs["push"],
         "implied_probability": implied_probability(odds) if odds else None,

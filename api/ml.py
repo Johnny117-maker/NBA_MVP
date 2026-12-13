@@ -156,13 +156,7 @@ def _prospective() -> dict:
     frame = tracking.load_predictions(tracking.predictions_path())
     if frame.empty:
         return {"recorded": 0, "settled": 0, "markets": []}
-    # Uma previsão por seleção (jogo, jogador, mercado, linha): cada atualização de odds grava uma
-    # linha nova, e os dois lados da linha são gravados. Vale a última e, nela, o lado favorecido.
-    latest = (
-        frame.sort_values(["created_at", "probability"])
-        .groupby(["game_key", "player_id", "market", "line"], dropna=False)
-        .tail(1)
-    )
+    latest = tracking.latest_selections(frame)
     settled = latest.loc[latest["status"].eq("liquidada")]
     engine = np.where(settled["model"].astype(str).str.startswith("ml-"), "ml", "metodo_atual")
     markets = []
