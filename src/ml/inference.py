@@ -372,7 +372,9 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
         games = []  # sem modelo aprovado (ex.: runner do GitHub, sem data/ml): nada a baixar nem treinar
     if download and games:
         season = espn_season(games[0])
-        download_player_boxes(db_path, first_year=season, last_year=season)
+        download_player_boxes(
+            db_path, last_year=season
+        )  # desde FIRST_YEAR; arquivos conferidos ficam em cache
     report = project_day(
         load_player_boxes(db_path),
         load_context(db_path)["history"],

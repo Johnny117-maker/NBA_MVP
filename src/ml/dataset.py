@@ -18,7 +18,10 @@ from ..history_store import history_root
 from ..live_providers import team_code
 
 TAG = "espn_nba_player_boxscores"
-FIRST_YEAR = 2023  # temporada 2022-23
+# Temporada 2020-21: no walk-forward pareado (2026-12-13) ganhou de 2022-23 nos 4 mercados
+# (MAE pts −0,10%, ast −0,19%, pra −0,08%; reb neutro) e alonga o histórico dos atributos.
+# Começar em 2018-19 não ganha mais e dobra o tempo de treino.
+FIRST_YEAR = 2021
 STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fg3m")
 COLUMNS = {
     "athlete_id": "player_id",
