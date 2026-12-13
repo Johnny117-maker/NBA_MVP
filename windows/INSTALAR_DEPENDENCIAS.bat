@@ -78,7 +78,7 @@ if errorlevel 1 (
 
 echo.
 echo Baixando e instalando as dependencias de requirements-api.txt (inclui requirements.txt)...
-".venv\Scripts\python.exe" -m pip install -r requirements-api.txt
+".venv\Scripts\python.exe" -m pip install -r requirements-api.txt -c constraints.txt
 if errorlevel 1 (
     echo.
     echo [ERRO] A instalacao das dependencias falhou.
