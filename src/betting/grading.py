@@ -27,6 +27,9 @@ MAX_MARKET_DIVERGENCE = 0.08
 # Faixa de probabilidade do mercado em que o modelo de props foi validado: o backtest usa linhas
 # perto da média do jogador (chance real ~40–57%). Linhas de cauda (odd ~2,5+) nunca foram testadas.
 PROP_VALIDATED_RANGE = (0.35, 0.65)
+# Acima disto o modelo de props é confiante demais nas linhas reais: em 2026-12 (n=187) disse 0,74
+# e acertou 0,60 (audit/01_CALIBRACAO_LINHAS_REAIS.md). Até 0,70 a calibração bateu.
+MAX_PROP_PROBABILITY = 0.70
 # Rótulos de `injuries.STATUS`. "Provável" (probable) também não é confirmação.
 UNCONFIRMED_STATUSES = {"Questionável", "Improvável", "Dia a dia", "Provável", "Não classificado"}
 OUT_STATUSES = {"Fora", "Suspenso", "Reserva por lesão"}
@@ -117,6 +120,12 @@ def assess(
         risks.append(
             f"Linha de cauda (mercado {market_probability:.0%}): fora da faixa em que o modelo foi "
             "validado, o EV calculado não é confiável"
+        )
+        return Assessment(NO_EDGE, confidence, risks, reasons)
+    if validated_range is not None and probability > MAX_PROP_PROBABILITY:
+        risks.append(
+            f"Modelo em {probability:.0%}: acima de {MAX_PROP_PROBABILITY:.0%} ele erra para mais nas "
+            "linhas reais, o EV calculado não é confiável"
         )
         return Assessment(NO_EDGE, confidence, risks, reasons)
     if market_probability is not None and probability - market_probability > MAX_MARKET_DIVERGENCE:

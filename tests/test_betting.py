@@ -109,6 +109,15 @@ def test_linha_de_cauda_fora_da_faixa_validada():
     assert any("cauda" in r for r in result.risks)
 
 
+def test_modelo_acima_de_70_por_cento_nao_vira_palpite():
+    p, odds = 0.72, 1.6  # mercado 0,64 (dentro da faixa), divergência < 8 p.p., EV +15%
+    kwargs = dict(market_probability=0.64, validated_range=grading.PROP_VALIDATED_RANGE)
+    result = grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx(), **kwargs)
+    assert result.grade == grading.NO_EDGE and any("70%" in r for r in result.risks)
+    times = grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx(), market_probability=0.64)
+    assert times.grade != grading.NO_EDGE  # sem faixa de props (times): regra não se aplica
+
+
 def test_jogador_fora_e_evitar_mesmo_com_valor():
     p, odds = 0.6, 2.0
     assert (
