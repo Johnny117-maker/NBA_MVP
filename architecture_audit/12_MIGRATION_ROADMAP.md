@@ -23,6 +23,9 @@ Cenário B, em etapas pequenas, reversíveis e entregáveis uma a uma. Esforços
 | ML-01: congelar artefato | **substituído**: o registro aprova uma política e o retreino diário é o validado; cada ajuste agora tem impressão digital (dados + código) gravada na versão de cada previsão | 3171108 |
 | ML-02: ajuste fora da API | na prática feito: a tarefa diária projeta às 07:00/12:00; a API só ajusta se o dia ainda não tiver projeção | — |
 | ML-03: calibração nas linhas reais | medido (`audit/01_CALIBRACAO_LINHAS_REAIS.md`): calibrado até 0,70, mas a casa prevê melhor; painel compara por mercado | dffed6b |
+| Revisão de ML (agente ml-architect): jogador trocado não recebe projeção do time antigo; prop com modelo > 70% não vira palpite; painel separa ML × método atual | feito | 65388bb, 8cb799f, 3df0c44, 15286fa |
+| Modelo × mercado (agente data-scientist): nenhum motor acrescenta informação ao preço sem margem; `fair_probability` passa a ser gravada | medido; **decisão do dono** sobre usar o EV do modelo | 6a9cffa |
+| Platt global aplicado a mercados fora do ajuste | **refutado** pela medição (fora da amostra melhora ou empata em 10 de 11 mercados; fg3m +0,0034, IC cruza 0) | — |
 
 ## 0. Ajustes após a revisão independente ("B enxuto") — prevalecem sobre as tabelas abaixo
 
