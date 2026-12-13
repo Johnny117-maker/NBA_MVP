@@ -100,7 +100,7 @@ MODEL_SCORE = {
 PROSPECTIVE = {"recorded", "settled", "markets"}
 PROSPECTIVE_MARKET = {
     "market", "settled", "decided", "mae", "hit_rate", "mean_probability", "brier", "priced", "roi_flat",
-    "source", "brier_priced", "brier_book",
+    "source", "brier_priced", "brier_book", "alert", "alert_gap", "alert_n",
 }  # fmt: skip
 
 

@@ -108,6 +108,9 @@ export interface ProspectiveMarket {
   source: "ml" | "metodo_atual";
   brier_priced: number | null;
   brier_book: number | null;
+  alert: boolean;
+  alert_gap: number | null;
+  alert_n: number;
 }
 
 export interface Performance {

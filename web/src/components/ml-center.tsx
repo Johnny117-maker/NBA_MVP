@@ -328,6 +328,11 @@ export function MlCenter() {
                       title="Nas mesmas linhas cotadas. Menor é melhor; em vermelho quando a casa (1/odd) acerta mais que o modelo."
                     >
                       {num(m.brier_priced, 4)} / {num(m.brier_book, 4)}
+                      {m.alert && (
+                        <span className="block text-[11px] font-medium text-negative" title={`Últimos 21 dias, ${m.alert_n} linhas cotadas: o modelo erra mais que a casa além do que a sorte explica (+${num(m.alert_gap, 4)} de Brier). Só aviso: as picks continuam saindo.`}>
+                          Alarme: pior que a casa
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-right">{signedPct(m.roi_flat)}</td>
                   </tr>

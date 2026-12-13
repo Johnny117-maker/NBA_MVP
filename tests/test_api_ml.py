@@ -104,3 +104,17 @@ def test_prospectivo_conta_uma_previsao_por_selecao(client, monkeypatch):
     assert {m["source"] for m in prospective["markets"]} == {"ml", "metodo_atual"}
     assert market["brier_priced"] == pytest.approx((1 - 0.58) ** 2)
     assert market["brier_book"] == pytest.approx((1 - 1 / 1.85) ** 2)  # casa: 1/odd da mesma linha
+
+
+def test_alarme_so_dispara_quando_o_modelo_perde_da_casa_alem_da_sorte():
+    from api.ml import _alert
+
+    def rows(probability, n=200, days=0):
+        dates = pd.date_range("2026-11-01", periods=n, freq="h").strftime("%Y-%m-%d")
+        outcome = ["WIN", "LOSS"] * (n // 2)
+        return pd.DataFrame({"game_date": dates, "outcome": outcome, "probability": probability, "odds": 2.0})
+
+    assert _alert(rows(0.9))["alert"]  # 90% numa moeda: muito pior que a casa (50%)
+    assert not _alert(rows(0.5))["alert"]  # empata com a casa
+    few = _alert(rows(0.9, n=100))
+    assert not few["alert"] and few["alert_gap"] is None  # amostra pequena: sem veredito
