@@ -106,6 +106,18 @@ def test_projecao_nao_usa_jogos_do_proprio_dia(tmp_path, small_policy):
     changed.loc[changed["game_date"].eq(pd.Timestamp(day)) & changed["played"], "pts"] = 99.0
     after = inference.project_day(changed, history, [_game(day.isoformat())], day, path, ["pts"])
     assert base["players"] and base["players"] == after["players"]
+    assert base["markets"]["pts"]["fit"] == after["markets"]["pts"]["fit"]  # o jogo de hoje não entra
+
+
+def test_ajuste_do_dia_tem_impressao_digital_dos_dados(tmp_path, small_policy):
+    boxes = _boxes(games=60, seed=2)
+    day = (boxes["game_date"].max() + pd.Timedelta(days=2)).date()
+    args = (_nba_history(boxes), [_game(day.isoformat())], day, _approved(tmp_path), ["pts"])
+    fit = inference.project_day(boxes, *args)["markets"]["pts"]["fit"]
+    assert fit == inference.project_day(boxes, *args)["markets"]["pts"]["fit"]  # determinístico
+    revised = boxes.copy()
+    revised.loc[revised["played"].idxmax(), "pts"] += 1  # fonte revisou um box score antigo
+    assert inference.project_day(revised, *args)["markets"]["pts"]["fit"] != fit
 
 
 def test_espn_atrasada_mantem_o_metodo_atual(tmp_path, small_policy):
@@ -139,6 +151,7 @@ def test_card_do_board_usa_o_modelo_e_mostra_a_confiabilidade():
         "markets": {
             "pts": {
                 "version": "pts-abc",
+                "fit": "f00d",
                 "selected": "xgboost",
                 "test": {"improvement": 0.031, "test_rows": 52000, "fold_wins": 8, "folds": 9, "ece": 0.012},
             }
@@ -146,6 +159,7 @@ def test_card_do_board_usa_o_modelo_e_mostra_a_confiabilidade():
     }
     ml = service._ml_projection(state, 7, "pts", 20.5)
     assert ml["over"] == 0.62 and ml["model"]["source"] == "ml"
+    assert ml["model"]["version"] == "pts-abc+f00d"  # a memória sabe qual ajuste diário previu
     assert "3.1%" in ml["model"]["reliability"] and "52.000" in ml["model"]["reliability"]
     assert service._ml_projection(state, 7, "reb", 20.5) is None
     assert service._ml_projection(None, 7, "pts", 20.5) is None

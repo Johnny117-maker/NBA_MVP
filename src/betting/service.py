@@ -311,7 +311,8 @@ def _ml_projection(state: dict | None, player_id: int, market: str, line: float)
         "model": {
             "source": "ml",
             "label": "Modelo aprendido",
-            "version": info["version"],
+            # Versão gravada na memória de previsões: modelo aprovado + ajuste do dia (dados e código).
+            "version": f"{info['version']}+{info['fit']}" if info.get("fit") else info["version"],
             "selected": info["selected"],
             "reliability": (
                 f"Validado fora da amostra: erro {test['improvement']:.1%} menor que o método atual em "

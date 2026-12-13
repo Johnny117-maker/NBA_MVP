@@ -11,6 +11,7 @@ método atual, e a contagem aparece no relatório.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 from collections.abc import Iterable
@@ -104,6 +105,24 @@ def link_players(espn: pd.DataFrame, history: pd.DataFrame, day: date) -> dict[i
         if nba_id is not None:
             out[int(row.player_id)] = nba_id
     return out
+
+
+def _code_fingerprint() -> bytes:
+    """Algoritmos, parâmetros e calibração vêm do código: mudá-los muda o ajuste com os mesmos dados."""
+    from . import calibration, models
+
+    try:
+        return b"".join(Path(m.__file__).read_bytes() for m in (models, calibration) if m.__file__)
+    except OSError:  # executável sem os .py: só os dados entram na impressão digital
+        return b""
+
+
+def fit_fingerprint(rows: pd.DataFrame, columns: list[str], stat: str) -> str:
+    """Identifica o ajuste do dia: as sementes são fixas, então mesmos dados + mesmo código = mesmo modelo."""
+    digest = hashlib.sha256(_code_fingerprint())
+    data = rows[["game_id", "player_id", "game_date", stat, *columns]]
+    digest.update(pd.util.hash_pandas_object(data, index=False).to_numpy().tobytes())
+    return digest.hexdigest()[:12]
 
 
 def _fit_policy(rows: pd.DataFrame, future: pd.DataFrame, columns: list[str], stat: str) -> dict:
@@ -210,6 +229,7 @@ def project_day(
         report["markets"][market] = {
             "model_id": model["id"],
             "version": model["version"],
+            "fit": fit_fingerprint(rows, columns, market),
             "selected": policy["selected"],
             "distribution": policy["distribution"],
             "calibrator": policy["calibrator"],
