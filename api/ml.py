@@ -140,16 +140,17 @@ def _prospective() -> dict:
     frame = tracking.load_predictions(tracking.predictions_path())
     if frame.empty:
         return {"recorded": 0, "settled": 0, "markets": []}
-    # Uma previsão por seleção: cada atualização de odds grava uma linha nova, e os dois lados da
-    # mesma linha são gravados. Vale a última gravada e, nela, o lado que o modelo favorecia.
+    # Uma previsão por seleção (jogo, jogador, mercado, linha): cada atualização de odds grava uma
+    # linha nova, e os dois lados da linha são gravados. Vale a última e, nela, o lado favorecido.
     latest = (
         frame.sort_values(["created_at", "probability"])
-        .groupby(["game_key", "player_id", "market"], dropna=False)
+        .groupby(["game_key", "player_id", "market", "line"], dropna=False)
         .tail(1)
     )
     settled = latest.loc[latest["status"].eq("liquidada")]
+    engine = np.where(settled["model"].astype(str).str.startswith("ml-"), "ml", "metodo_atual")
     markets = []
-    for market, data in settled.groupby("market"):
+    for (market, source), data in settled.groupby(["market", engine]):
         decided = data.loc[data["outcome"].isin(["WIN", "LOSS"])]
         y = decided["outcome"].eq("WIN").to_numpy(float)
         priced = decided.loc[decided["odds"].notna()]
@@ -158,6 +159,7 @@ def _prospective() -> dict:
         markets.append(
             {
                 "market": market,
+                "source": source,  # motor aprendido × método atual: cada um contra a casa
                 "settled": int(len(data)),
                 "decided": int(len(decided)),
                 "mae": float(data["abs_error"].mean()) if data["abs_error"].notna().any() else None,

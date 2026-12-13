@@ -89,5 +89,6 @@ def test_prospectivo_conta_uma_previsao_por_selecao(client, monkeypatch):
     assert prospective["recorded"] == 3 and prospective["selections"] == 1
     assert prospective["markets"][0]["settled"] == 1 and prospective["markets"][0]["hit_rate"] == 1.0
     market = prospective["markets"][0]
+    assert market["source"] == "metodo_atual"  # card sem modelo aprendido
     assert market["brier_priced"] == pytest.approx((1 - 0.58) ** 2)
     assert market["brier_book"] == pytest.approx((1 - 1 / 1.85) ** 2)  # casa: 1/odd da mesma linha

@@ -309,8 +309,11 @@ export function MlCenter() {
               </thead>
               <tbody>
                 {data.prospective.markets.map((m) => (
-                  <tr key={m.market} className="border-b border-border/60 last:border-0">
-                    <td className="px-3 py-2">{MARKET_LABEL[m.market] ?? m.market}</td>
+                  <tr key={`${m.market}-${m.source}`} className="border-b border-border/60 last:border-0">
+                    <td className="px-3 py-2">
+                      {MARKET_LABEL[m.market] ?? m.market}
+                      <span className="block text-[11px] text-muted-foreground">{m.source === "ml" ? "Modelo aprendido" : "Método atual"}</span>
+                    </td>
                     <td className="px-3 py-2 text-right">{m.settled}</td>
                     <td className="px-3 py-2 text-right">{num(m.mae, 2)}</td>
                     <td className="px-3 py-2 text-right">{pct(m.hit_rate)}</td>
