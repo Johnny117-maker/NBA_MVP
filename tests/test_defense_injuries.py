@@ -225,3 +225,22 @@ def test_marker_mode_opens_from_main_application(app_db):
     app.run(timeout=60)
     assert not app.exception
     assert any("Marcador" == widget.label for widget in app.selectbox)
+
+
+def test_boletim_guarda_so_as_mudancas_com_a_hora_em_que_foram_vistas(tmp_path, monkeypatch):
+    from src.live_store import connect_state
+
+    path = tmp_path / "nba.db"
+    now = datetime(2025, 1, 1, 15, tzinfo=UTC)
+    monkeypatch.setattr("src.injuries.utc_now", lambda: now)
+    for payload in (espn_payload("Out"), espn_payload("Out"), espn_payload("Day-To-Day"), {"injuries": []}):
+        refresh_injuries(path, client=Client(payload))
+        now += timedelta(minutes=10)  # passa o intervalo mínimo entre consultas
+    refresh_injuries(path, client=Client({"injuries": []}))  # fora da lista continua fora: nada novo
+    with connect_state(path) as connection:
+        log = connection.execute("SELECT observed_at, athlete_id, team, status FROM injury_log").fetchall()
+    assert log == [
+        ("2025-01-01T15:00:00+00:00", "100", "BOS", "Fora"),  # a segunda leitura igual não repete
+        ("2025-01-01T15:20:00+00:00", "100", "BOS", "Dia a dia"),
+        ("2025-01-01T15:30:00+00:00", "100", "BOS", "Fora do boletim"),
+    ]

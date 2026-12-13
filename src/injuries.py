@@ -16,6 +16,7 @@ from .live_store import connect_state, get_state
 from .live_types import current_season, utc_now
 
 INTERVAL = 300
+CLEARED = "Fora do boletim"
 STATUS = {
     "out": "Fora",
     "day-to-day": "Dia a dia",
@@ -186,6 +187,30 @@ def filter_candidate_rows(db_path: str | Path, candidates: list[dict]) -> list[d
     ]
 
 
+def _log_changes(connection, rows: list[dict], observed_at: str) -> None:
+    """Histórico do boletim (o snapshot em sync_state é sobrescrito): grava só mudanças de status, com a hora
+    em que foram vistas, para treinar "ausências novas do dia" sem vazar o que só se soube depois do jogo."""
+    last = {
+        (team, athlete): (player, status)
+        for team, athlete, player, status in connection.execute(
+            "SELECT team, athlete_id, player, status FROM injury_log"
+            " WHERE rowid IN (SELECT max(rowid) FROM injury_log GROUP BY team, athlete_id)"
+        )
+    }
+    current = {(row["team"], row["athlete_id"]): row for row in rows}
+    changes = [
+        (observed_at, athlete, row["player"], team, row["status"], row["injury"], row["note"])
+        for (team, athlete), row in current.items()
+        if last.get((team, athlete), (None, None))[1] != row["status"]
+    ]
+    changes += [
+        (observed_at, athlete, player, team, CLEARED, "", "")
+        for (team, athlete), (player, status) in last.items()
+        if (team, athlete) not in current and status != CLEARED
+    ]
+    connection.executemany("INSERT INTO injury_log VALUES (?,?,?,?,?,?,?)", changes)
+
+
 def refresh_injuries(db_path: str | Path, *, force: bool = False, client=None) -> dict:
     now = utc_now()
     with connect_state(db_path) as connection:
@@ -266,6 +291,8 @@ def refresh_injuries(db_path: str | Path, *, force: bool = False, client=None) -
     attempt = dict(checked_at=now.isoformat(), errors=errors, available=result is not None)
     with connect_state(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
+        if result is not None and not result["daily_snapshot"]:
+            _log_changes(connection, result["rows"], now.isoformat())
         if result is not None:
             saved = connection.execute("SELECT value FROM sync_state WHERE key='injury_snapshot'").fetchone()
             previous = json.loads(saved[0]) if saved else {}

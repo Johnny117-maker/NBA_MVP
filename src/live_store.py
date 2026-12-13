@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS http_cache (key TEXT PRIMARY KEY, body TEXT, fetched_
 CREATE TABLE IF NOT EXISTS api_usage (provider TEXT, period TEXT, used INTEGER NOT NULL,
  PRIMARY KEY(provider,period));
 CREATE TABLE IF NOT EXISTS sync_lease (id INTEGER PRIMARY KEY, owner TEXT, expires REAL);
+CREATE TABLE IF NOT EXISTS injury_log (observed_at TEXT NOT NULL, athlete_id TEXT, player TEXT, team TEXT,
+ status TEXT, injury TEXT, note TEXT);
+CREATE INDEX IF NOT EXISTS injury_log_athlete ON injury_log(team, athlete_id);
 """
 
 
