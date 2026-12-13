@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import itertools
+import os
 import sqlite3
 from datetime import timedelta
 
 import numpy as np
 import pandas as pd
 import pytest
+
+# Antes de importar o app: api.main configura o logging na importação (coleta da suíte).
+os.environ["NBA_LOG_DIR"] = ""  # a suíte não grava em data/logs
 
 from src.player_data import generate_demo_player_games
 from src.shot_features import THREE_POINT_ZONES, ZONES
@@ -23,12 +27,6 @@ def no_real_waiting_between_retries(monkeypatch):
 @pytest.fixture(autouse=True)
 def disable_background_network_in_tests(monkeypatch):
     monkeypatch.setenv("NBA_AUTO_SYNC", "0")
-
-
-@pytest.fixture(autouse=True)
-def no_log_files_in_tests(monkeypatch):
-    """`configure_logging` não grava em data/logs durante a suíte."""
-    monkeypatch.setenv("NBA_LOG_DIR", "")
 
 
 # Times reais só para nomear os jogos sintéticos de forma plausível — os
