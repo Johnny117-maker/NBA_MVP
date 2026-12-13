@@ -20,6 +20,9 @@ Cenário B, em etapas pequenas, reversíveis e entregáveis uma a uma. Esforços
 | Liquidação fora dos GETs | **aguarda decisão do dono** (muda quando a aposta aparece fechada) | — |
 | FE-03: cor do card segue a probabilidade do lado | feito | 22a416f |
 | FLOW-12: registro por versão | **refutado** pela medição: já é 1 linha por versão (ver `02`) | — |
+| ML-01: congelar artefato | **substituído**: o registro aprova uma política e o retreino diário é o validado; cada ajuste agora tem impressão digital (dados + código) gravada na versão de cada previsão | 3171108 |
+| ML-02: ajuste fora da API | na prática feito: a tarefa diária projeta às 07:00/12:00; a API só ajusta se o dia ainda não tiver projeção | — |
+| ML-03: calibração nas linhas reais | medido (`audit/01_CALIBRACAO_LINHAS_REAIS.md`): calibrado até 0,70, mas a casa prevê melhor; painel compara por mercado | dffed6b |
 
 ## 0. Ajustes após a revisão independente ("B enxuto") — prevalecem sobre as tabelas abaixo
 
