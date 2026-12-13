@@ -153,7 +153,7 @@ def _prospective() -> dict:
     for (market, source), data in settled.groupby(["market", engine]):
         decided = data.loc[data["outcome"].isin(["WIN", "LOSS"])]
         y = decided["outcome"].eq("WIN").to_numpy(float)
-        priced = decided.loc[decided["odds"].notna()]
+        priced = decided.loc[decided["odds"].gt(1)]  # odd ausente ou inválida não entra
         y_priced = priced["outcome"].eq("WIN").to_numpy(float)
         profit = np.where(priced["outcome"].eq("WIN"), priced["odds"] - 1, -1.0)
         markets.append(
@@ -185,7 +185,9 @@ def _prospective() -> dict:
         "last_day": frame["game_date"].max(),
         "markets": markets,
         "note": "ROI de 1 unidade por previsão cotada. Com poucas centenas de resultados, "
-        "é dominado pela sorte.",
+        "é dominado pela sorte. Modelo aprendido e método atual cobrem seleções diferentes (o método "
+        "atual fica com linhas inteiras, jogadores sem ligação e mercados sem modelo aprovado): "
+        "compare cada um com a casa, não um com o outro.",
     }
 
 

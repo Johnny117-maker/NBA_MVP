@@ -108,11 +108,18 @@ def link_players(espn: pd.DataFrame, history: pd.DataFrame, day: date) -> dict[i
 
 
 def _code_fingerprint() -> bytes:
-    """Algoritmos, parâmetros e calibração vêm do código: mudá-los muda o ajuste com os mesmos dados."""
-    from . import calibration, models
+    """Variáveis, algoritmos, seleção e calibração vêm do código: mudá-los muda o ajuste com os mesmos dados.
 
+    shortcut: versões de scikit-learn/xgboost não entram; incluir se atualizar bibliotecas virar rotina.
+    """
+    from . import calibration, features, models, walkforward
+
+    modules = (models, calibration, features, walkforward)
     try:
-        return b"".join(Path(m.__file__).read_bytes() for m in (models, calibration) if m.__file__)
+        return (
+            b"".join(Path(m.__file__).read_bytes() for m in modules if m.__file__)
+            + Path(__file__).read_bytes()
+        )
     except OSError:  # executável sem os .py: só os dados entram na impressão digital
         return b""
 
@@ -120,7 +127,7 @@ def _code_fingerprint() -> bytes:
 def fit_fingerprint(rows: pd.DataFrame, columns: list[str], stat: str) -> str:
     """Identifica o ajuste do dia: as sementes são fixas, então mesmos dados + mesmo código = mesmo modelo."""
     digest = hashlib.sha256(_code_fingerprint())
-    data = rows[["game_id", "player_id", "game_date", stat, *columns]]
+    data = rows[["game_id", "player_id", "game_date", stat, f"ref_{stat}", *columns]]  # ref: calibração
     digest.update(pd.util.hash_pandas_object(data, index=False).to_numpy().tobytes())
     return digest.hexdigest()[:12]
 

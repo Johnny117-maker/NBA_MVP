@@ -90,5 +90,17 @@ def test_prospectivo_conta_uma_previsao_por_selecao(client, monkeypatch):
     assert prospective["markets"][0]["settled"] == 1 and prospective["markets"][0]["hit_rate"] == 1.0
     market = prospective["markets"][0]
     assert market["source"] == "metodo_atual"  # card sem modelo aprendido
+
+    ml_card = card | {
+        "side": "Over",
+        "probability": 0.6,
+        "line": 22.5,
+        "model": {"source": "ml", "selected": "ridge", "version": "v1"},
+    }
+    tracking.record_predictions(tracking.predictions_path(db), [ml_card], "2026-12-01", {})
+    tracking.settle_predictions(tracking.predictions_path(db), history, history.iloc[:0], "2026-12-02")
+    prospective = http.get("/api/ml/performance").json()["prospective"]
+    assert prospective["selections"] == 2  # outra linha do mesmo jogador: outra seleção
+    assert {m["source"] for m in prospective["markets"]} == {"ml", "metodo_atual"}
     assert market["brier_priced"] == pytest.approx((1 - 0.58) ** 2)
     assert market["brier_book"] == pytest.approx((1 - 1 / 1.85) ** 2)  # casa: 1/odd da mesma linha
