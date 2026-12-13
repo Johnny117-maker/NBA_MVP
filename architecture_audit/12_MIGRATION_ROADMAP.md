@@ -18,6 +18,8 @@ Cenário B, em etapas pequenas, reversíveis e entregáveis uma a uma. Esforços
 | Conexões de estado fecham; poda de `odds_board` (7 dias) | feito | 1a383d0 |
 | `/api/health` leve | adiado: nada consome a rota | — |
 | Liquidação fora dos GETs | **aguarda decisão do dono** (muda quando a aposta aparece fechada) | — |
+| FE-03: cor do card segue a probabilidade do lado | feito | 22a416f |
+| FLOW-12: registro por versão | **refutado** pela medição: já é 1 linha por versão (ver `02`) | — |
 
 ## 0. Ajustes após a revisão independente ("B enxuto") — prevalecem sobre as tabelas abaixo
 
