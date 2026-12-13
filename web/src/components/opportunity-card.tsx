@@ -118,7 +118,7 @@ export function OpportunityCard({ card, compact = false }: { card: Card; compact
       </header>
 
       {card.projection !== null && card.line !== null && card.bet_type === "player" && (
-        <LineVsProjection line={card.line} projection={card.projection} low={card.low} high={card.high} side={card.side} />
+        <LineVsProjection line={card.line} projection={card.projection} low={card.low} high={card.high} probability={card.probability} />
       )}
       {card.bet_type === "game" && card.projection !== null && (
         <p className="text-xs text-muted-foreground">

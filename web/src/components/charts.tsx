@@ -8,25 +8,27 @@ import { num, shortDate, signed } from "@/lib/format";
 /**
  * Linha da casa × projeção do modelo numa mesma escala.
  * A faixa clara é o intervalo de 80% da projeção; o traço vertical é a linha.
+ * A cor segue a probabilidade do lado, não a diferença: em contagens assimétricas a média
+ * fica acima da mediana, e o Under pode ser o mais provável com a projeção acima da linha.
  */
 export function LineVsProjection({
   line,
   projection,
   low,
   high,
-  side,
+  probability,
 }: {
   line: number;
   projection: number;
   low: number | null;
   high: number | null;
-  side: string;
+  probability: number;
 }) {
   const lo = Math.min(line, projection, low ?? projection) * 0.85;
   const hi = Math.max(line, projection, high ?? projection) * 1.1 + 0.5;
   const x = (v: number) => `${((v - lo) / (hi - lo)) * 100}%`;
   const diff = projection - line;
-  const favorable = side === "Under" ? diff < 0 : diff > 0;
+  const favorable = probability >= 0.5;
   return (
     <div className="space-y-1.5" aria-label={`Linha ${num(line)}, projeção ${num(projection)}`}>
       <div className="relative h-8">
@@ -53,7 +55,12 @@ export function LineVsProjection({
         <span>
           Linha <strong className="text-foreground">{num(line)}</strong>
         </span>
-        <span className={favorable ? "text-positive" : "text-negative"}>{signed(diff)} vs linha</span>
+        <span
+          className={favorable ? "text-positive" : "text-negative"}
+          title="Projeção = média. A cor indica se o lado do palpite tem 50% ou mais de chance."
+        >
+          {signed(diff)} vs linha
+        </span>
         <span>
           Projeção <strong className="text-primary">{num(projection)}</strong>
         </span>
