@@ -32,3 +32,22 @@ Palpites com EV > 5%: n = 2 778, acerto 41,2%, **ROI −3,8% ± 4,4%** (IC 95%, 
 4. Quatro dias e linhas correlacionadas: a conclusão é provisória. A página de ML (desempenho prospectivo) passa a mostrar o Brier do modelo e o da casa por mercado, para acompanhar com mais dados.
 
 Consulta reproduzível: junção `predictions` × `prediction_results`, `bet_type='player'`, `odds IS NOT NULL`, `outcome IN ('WIN','LOSS')`.
+
+## Modelo × mercado sem margem (agente data-scientist, 2026-12-13; números-chave conferidos pelo coordenador)
+
+Seleções pareadas (Over e Under da mesma linha e casa, último registro antes do jogo), probabilidade justa = no-vig do par. Só a Bovada grava os dois lados com frequência: na prática a comparação é contra ela (margem mediana 6,7%).
+
+| Motor | n | dias | Brier mercado | Brier modelo | β mercado [IC95] | β modelo [IC95] |
+|---|---|---|---|---|---|---|
+| Estatístico | 1 690 | 4 | 0,2295 | 0,2365 | +0,93 [+0,44; +1,42] | +0,25 [−0,82; +1,32] |
+| ML | 1 535 | 2 | 0,2307 | 0,2369 | +1,13 [+0,59; +1,67] | −0,18 [−0,89; +0,53] |
+
+(Regressão logística y ~ logit(p_mercado) + logit(p_modelo), erros robustos por jogo.)
+
+- Fora da amostra (deixando um dia de fora, bootstrap por jogo), o modelo sozinho é pior que o mercado (estatístico: +0,0070 [+0,0009; +0,0134]); misturas empatam com o mercado e nunca melhoram com IC abaixo de zero. Peso ótimo do modelo w ≈ 0,1 com IC incluindo 0.
+- Quanto mais o modelo discorda da casa, pior: diferença > 10 p.p. → Brier +0,018 [+0,002; +0,031] (estatístico). Os palpites de "alto EV" estão justamente aí. EV > 5% escolhendo Over: ROI −12,4% ± 11,1% (estatístico, 498).
+- Nenhum dos 26 subgrupos testados bate o mercado (alfa de Bonferroni 0,0019).
+- Para detectar 2 p.p. de vantagem real: ~8 000 apostas independentes (estatístico), ~16 000 (ML, com efeito de desenho por jogo) — semanas de rodadas completas.
+
+**Conclusão:** nestes dados nenhum dos dois motores acrescenta informação ao preço da casa; o EV calculado com a probabilidade do modelo não deve orientar apostas. A partir de 2026-12-13 a memória de previsões grava `fair_probability` de cada seleção, para repetir esta medição sem depender do pareamento.
+Script: `scratchpad/ds/model_vs_market.py` (fora do repositório; ~4 min, seed 7).

@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import pandas as pd
@@ -51,6 +52,13 @@ def test_previsao_e_imutavel_e_nao_duplica(tmp_path):
             connection.execute("UPDATE predictions SET probability = 0.9")
         with pytest.raises(sqlite3.DatabaseError, match="imutáveis"):
             connection.execute("DELETE FROM predictions")
+
+
+def test_grava_a_probabilidade_justa_da_casa(tmp_path):
+    path = tmp_path / "predictions.sqlite"
+    tracking.record_predictions(path, [_card() | {"fair_probability": 0.53}], "2026-12-01", VERSIONS)
+    features = json.loads(tracking.load_predictions(path)["features"].iloc[0])
+    assert features["fair_probability"] == 0.53
 
 
 def test_mudanca_de_odd_gera_registro_novo_e_preserva_o_antigo(tmp_path):

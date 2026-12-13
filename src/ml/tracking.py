@@ -75,7 +75,16 @@ CREATE TRIGGER IF NOT EXISTS results_no_delete BEFORE DELETE ON prediction_resul
 """
 
 _OUTCOME = {"ganha": "WIN", "perdida": "LOSS", "devolvida": "PUSH", "anulada": "VOID"}
-_FEATURE_KEYS = ("expected_minutes", "injury_status", "rest_days", "low", "high", "push_probability")
+# fair_probability: preço da casa sem margem, para medir o modelo contra o mercado (audit/01).
+_FEATURE_KEYS = (
+    "expected_minutes",
+    "injury_status",
+    "rest_days",
+    "low",
+    "high",
+    "push_probability",
+    "fair_probability",
+)
 _PROFILE_KEYS = ("season_games", "season_mean", "last5", "last10", "std", "minutes_last10", "usage_last10")
 
 
