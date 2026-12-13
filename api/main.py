@@ -12,7 +12,7 @@ import os
 import threading
 import time
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +33,7 @@ from src.betting.odds_feed import fetch_game_odds, fetch_prop_odds
 from src.betting.parlay import Leg, analyze_parlay
 from src.betting.team_ratings import team_summary
 from src.live_providers import FeedClient, ProviderError
-from src.live_store import get_state, set_state
+from src.live_store import connect_state, get_state, set_state
 from src.logging_setup import configure_logging
 from src.ml import inference, tracking
 from src.provider_settings import load_api_keys
@@ -557,6 +557,11 @@ def _refresh_odds(keys) -> dict:
             if ("game" if q["kind"] == "game" else q["game_key"]) not in refreshed
         ]
         set_state(db_path(), key, kept + quotes)
+        with connect_state(db_path()) as connection:  # ~1 MB por dia; o histórico fica em odds_snapshots
+            connection.execute(
+                "DELETE FROM sync_state WHERE key LIKE 'odds_board:%' AND key < ?",
+                ("odds_board:" + (day - timedelta(days=7)).isoformat(),),
+            )
     if quotes:
         tracker.save_odds_snapshot(tracker_path(), quotes)
     get_board(day, refresh=True)

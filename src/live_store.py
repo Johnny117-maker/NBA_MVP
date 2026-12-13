@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, Literal
 
 import pandas as pd
 
@@ -35,10 +36,20 @@ def state_path(db_path: str | Path) -> Path:
     return db_path.with_name(db_path.stem + "_sync.sqlite")
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """`with connect_state(...)` confirma a transação e fecha a conexão (o `with` do sqlite3 só confirma)."""
+
+    def __exit__(self, *args: Any) -> Literal[False]:
+        try:
+            return super().__exit__(*args)
+        finally:
+            self.close()
+
+
 def connect_state(db_path: str | Path) -> sqlite3.Connection:
     path = state_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(path, timeout=15)
+    connection = sqlite3.connect(path, timeout=15, factory=_ClosingConnection)
     connection.executescript(SCHEMA)
     return connection
 

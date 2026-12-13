@@ -298,6 +298,7 @@ def test_falha_parcial_nas_odds_nao_apaga_cotacoes_anteriores(client, monkeypatc
         selection_key="ml|AAA",
     )
     set_state(main.db_path(), key, [*before, old_game_quote])
+    set_state(main.db_path(), "odds_board:2000-01-01", [old_game_quote])  # semanas atrás: é podado
     new_prop = before[0] | {"odds": 2.05}
 
     def game_odds_fail(_client):
@@ -311,6 +312,7 @@ def test_falha_parcial_nas_odds_nao_apaga_cotacoes_anteriores(client, monkeypatc
     after = get_state(main.db_path(), key)
     assert old_game_quote in after  # odds dos jogos falharam: as antigas ficam
     assert [q for q in after if q["kind"] == "player"] == [new_prop]  # props deram certo: substituídas
+    assert get_state(main.db_path(), "odds_board:2000-01-01") is None
 
 
 def test_atualizacao_de_odds_simultanea_responde_409_sem_gastar_creditos(client, monkeypatch):

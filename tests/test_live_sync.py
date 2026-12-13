@@ -485,3 +485,17 @@ def test_slow_running_cycle_keeps_its_lease(tmp_path, monkeypatch):
     assert acquire_lease(path, f"{os.getpid()}:lento")
     monkeypatch.setattr("src.live_store.utc_now", lambda: start + timedelta(minutes=10))
     assert not acquire_lease(path, "outro-monitor")  # ciclo de 10 min ainda vivo: a trava continua dele
+
+
+def test_state_connection_closes_after_with_and_keeps_the_commit(tmp_path):
+    from src.live_store import connect_state, get_state
+
+    path = tmp_path / "nba.db"
+    with connect_state(path) as connection:
+        connection.execute("INSERT INTO sync_state VALUES ('k', '1')")
+    with pytest.raises(sqlite3.ProgrammingError):  # fechada: não segura o arquivo no Windows
+        connection.execute("SELECT 1")
+    with pytest.raises(RuntimeError), connect_state(path) as connection:
+        connection.execute("INSERT INTO sync_state VALUES ('k2', '2')")
+        raise RuntimeError
+    assert get_state(path, "k") == 1 and get_state(path, "k2") is None  # erro: desfeito e fechado
