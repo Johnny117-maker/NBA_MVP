@@ -354,6 +354,15 @@ def test_current_shots_wait_for_the_canonical_game_instead_of_duplicating(tmp_pa
     assert shot_ids() == ["espn:1"]  # o jogo 2 ainda não existe: nada gravado com o id NBA
 
     add_game("espn:2", "2026-11-03")
+    with sqlite3.connect(path) as db:  # cópia antiga com id NBA, gravada antes da correção
+        db.execute(
+            "INSERT INTO player_shots SELECT player_id,player_name,'0022600001',game_event_id,season,"
+            "game_date,"
+            "team_id,team_name,opponent,period,minutes_remaining,seconds_remaining,event_type,action_type,"
+            "shot_type,shot_zone_basic,shot_zone_area,shot_zone_range,shot_distance,loc_x,loc_y,loc_x_ft,"
+            "loc_y_ft,shot_attempted,shot_made,source FROM player_shots"
+        )
+    db.close()
     _, shots = normalize_pbp_zones(pbp, schedule, 2027)
     history_normalize._import_current_shots(path, shots)
-    assert shot_ids() == ["espn:1", "espn:2"]  # sem duplicata do jogo 1 nem cópia com id NBA
+    assert shot_ids() == ["espn:1", "espn:2"]  # a cópia antiga com id NBA saiu; nada em dobro

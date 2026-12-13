@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -211,9 +212,12 @@ def _import_current_shots(db_path: str | Path, shots: pd.DataFrame) -> int:
         }
     home = shots["home_team_abbreviation"].map(team_code).map(TEAM_ABBREVIATION_TO_NAME)
     away = shots["away_team_abbreviation"].map(team_code).map(TEAM_ABBREVIATION_TO_NAME)
+    original = shots["game_id"].astype(str)
     shots["game_id"] = [
         canonical.get((day, h, a)) for day, h, a in zip(shots["game_date"], home, away, strict=True)
     ]
+    # Cópias antigas gravadas com o id NBA (antes desta regra) saem quando o jogo tem id canônico.
+    superseded = sorted(set(original[shots["game_id"].notna() & original.ne(shots["game_id"])]))
     # Jogo ainda fora de `games` fica para a próxima normalização (que relê a temporada inteira):
     # gravá-lo com o id NBA duplicava os arremessos quando o jogo entrava depois com o id canônico.
     shots = shots.loc[shots["game_id"].notna()].copy()
@@ -252,7 +256,11 @@ def _import_current_shots(db_path: str | Path, shots: pd.DataFrame) -> int:
     shots["loc_x_ft"], shots["loc_y_ft"] = shots["x_ft"], shots["y_ft"]
     shots["shot_attempted"], shots["shot_made"] = 1, shots["made"]
     shots["source"] = "NBA PBP (geometria)"
-    return upsert_player_shots(shots, Path(db_path))
+    added = upsert_player_shots(shots, Path(db_path))
+    if superseded:
+        with closing(sqlite3.connect(db_path, timeout=15)) as db, db:
+            db.executemany("DELETE FROM player_shots WHERE game_id=?", [(gid,) for gid in superseded])
+    return added
 
 
 def normalize_history(db_path: str | Path, *, years=None) -> dict:
