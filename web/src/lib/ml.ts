@@ -105,6 +105,8 @@ export interface ProspectiveMarket {
   brier: number | null;
   priced: number;
   roi_flat: number | null;
+  brier_priced: number | null;
+  brier_book: number | null;
 }
 
 export interface Performance {

@@ -302,7 +302,7 @@ export function MlCenter() {
             <table className="tabular w-full text-sm">
               <thead>
                 <tr className="border-b border-border text-xs text-muted-foreground">
-                  {["Mercado", "Liquidadas", "MAE projeção", "Acerto", "Prob. média", "Brier", "Cotadas", "ROI (1 un.)"].map((h, i) => (
+                  {["Mercado", "Liquidadas", "MAE projeção", "Acerto", "Prob. média", "Brier", "Cotadas", "Brier modelo / casa", "ROI (1 un.)"].map((h, i) => (
                     <th key={h} className={cn("px-3 py-2 font-medium", i ? "text-right" : "text-left")}>{h}</th>
                   ))}
                 </tr>
@@ -317,6 +317,15 @@ export function MlCenter() {
                     <td className="px-3 py-2 text-right">{pct(m.mean_probability)}</td>
                     <td className="px-3 py-2 text-right">{num(m.brier, 4)}</td>
                     <td className="px-3 py-2 text-right">{m.priced}</td>
+                    <td
+                      className={cn(
+                        "px-3 py-2 text-right",
+                        m.brier_priced !== null && m.brier_book !== null && m.brier_priced > m.brier_book && "text-negative",
+                      )}
+                      title="Nas mesmas linhas cotadas. Menor é melhor; em vermelho quando a casa (1/odd) acerta mais que o modelo."
+                    >
+                      {num(m.brier_priced, 4)} / {num(m.brier_book, 4)}
+                    </td>
                     <td className="px-3 py-2 text-right">{signedPct(m.roi_flat)}</td>
                   </tr>
                 ))}

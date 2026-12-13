@@ -153,6 +153,7 @@ def _prospective() -> dict:
         decided = data.loc[data["outcome"].isin(["WIN", "LOSS"])]
         y = decided["outcome"].eq("WIN").to_numpy(float)
         priced = decided.loc[decided["odds"].notna()]
+        y_priced = priced["outcome"].eq("WIN").to_numpy(float)
         profit = np.where(priced["outcome"].eq("WIN"), priced["odds"] - 1, -1.0)
         markets.append(
             {
@@ -165,6 +166,13 @@ def _prospective() -> dict:
                 "brier": cal.brier(decided["probability"].to_numpy(), y) if len(y) else None,
                 "priced": int(len(priced)),
                 "roi_flat": float(profit.mean()) if len(priced) else None,
+                # Mesmas linhas cotadas: modelo × casa (1/odd, ainda com a margem, que só a prejudica).
+                "brier_priced": cal.brier(priced["probability"].to_numpy(), y_priced)
+                if len(priced)
+                else None,
+                "brier_book": cal.brier(1 / priced["odds"].to_numpy(float), y_priced)
+                if len(priced)
+                else None,
             }
         )
     return {
