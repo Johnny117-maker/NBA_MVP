@@ -7,7 +7,6 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 from scipy.stats import nbinom
 
@@ -33,45 +32,11 @@ def load_prop_history(db_path: str | Path) -> pd.DataFrame:
 
 
 def player_prior(history: pd.DataFrame, player_id: int, game: LiveGame, stat: str) -> dict | None:
-    rows = history.loc[
-        history["player_id"].eq(player_id) & history["game_date"].lt(pd.Timestamp(game.day))
-    ].tail(40)
-    if len(rows) < 3:
-        return None
-    current = rows.loc[rows["season"].eq(game.season)]
-    # Dados antigos não são apresentados como forma da temporada atual.
-    if current.empty or (pd.Timestamp(game.day) - current["game_date"].max()).days > 14:
-        return None
-    recent = current.tail(5)
-    previous = rows.loc[~rows["season"].eq(game.season)].tail(10)
-    rate_recent = float(recent[stat].sum() / recent["minutes"].sum())
-    rate_season = float(current[stat].sum() / current["minutes"].sum())
-    expected_minutes = float(0.7 * recent["minutes"].mean() + 0.3 * current["minutes"].mean())
-    rate = 0.6 * rate_recent + 0.4 * rate_season
-    reference_mean = float(current[stat].mean())
-    if not previous.empty:
-        weight = min(1.0, len(current) / 5)
-        old_rate = float(previous[stat].sum() / previous["minutes"].sum())
-        rate = weight * rate + (1 - weight) * old_rate
-        reference_mean = weight * reference_mean + (1 - weight) * float(previous[stat].mean())
-        expected_minutes = weight * expected_minutes + (1 - weight) * float(previous["minutes"].mean())
-    expected_minutes = float(np.clip(expected_minutes, 0, 48))
-    rate = max(rate, 0.001)
-    mean = rate * expected_minutes
-    normalized = rows.tail(20)[stat] / rows.tail(20)["minutes"] * expected_minutes
-    variance = max(float(normalized.var(ddof=1)), mean * 1.3, mean + 0.1)
-    shape = float(np.clip(mean * mean / (variance - mean), 1.0, 60.0))
-    return {
-        "rate": rate,
-        "minutes": expected_minutes,
-        "shape": shape,
-        "season_mean": float(current[stat].mean()),
-        "reference_mean": reference_mean,
-        "recent_mean": float(recent[stat].mean()),
-        "season_games": len(current),
-        "history_games": len(rows),
-        "last_game": current["game_date"].max().date().isoformat(),
-    }
+    """Prior do jogador antes do jogo: o mesmo cálculo do quadro (`markets.player_market_prior`)."""
+    from .betting.markets import player_market_prior
+
+    rows = history.loc[history["player_id"].eq(player_id)]
+    return player_market_prior(rows, stat, game.season, pd.Timestamp(game.day))
 
 
 def conditional_prop(

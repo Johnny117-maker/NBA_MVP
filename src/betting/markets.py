@@ -83,8 +83,8 @@ def player_market_prior(
 ) -> dict | None:
     """Média e dispersão esperadas para o próximo jogo, só com jogos anteriores a `before`.
 
-    Mesma lógica de `prop_model.player_prior` (taxa por minuto 60% recente / 40% temporada,
-    minutos esperados e binomial negativa), generalizada para qualquer coluna de mercado.
+    Taxa por minuto 60% recente / 40% temporada, minutos esperados e binomial negativa, para
+    qualquer coluna de mercado. Fonte única: `prop_model.player_prior` (Streamlit) delega para cá.
     """
     rows = player_history.loc[player_history["game_date"].lt(before)].tail(40)
     if len(rows) < 3:
@@ -113,9 +113,12 @@ def player_market_prior(
     shape = float(np.clip(mean * mean / (variance - mean), 1.0, 60.0))
     return {
         "mean": mean,
+        "rate": rate,
         "minutes": expected_minutes,
         "shape": shape,
+        "season_mean": float(current[market].mean()),
         "reference_mean": reference_mean,
+        "recent_mean": float(recent[market].mean()),
         "season_games": len(current),
         "history_games": len(rows),
         "last_game": current["game_date"].max().date().isoformat(),
