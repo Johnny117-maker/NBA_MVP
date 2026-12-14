@@ -27,7 +27,13 @@ from src.app_paths import data_path
 from src.betting import service, tracker
 from src.betting.backtest import calibration_report, probability_backtest
 from src.betting.grading import GRADE_RANK, GRADES
-from src.betting.markets import PROP_MARKETS, player_market_prior, player_profile, side_probabilities
+from src.betting.markets import (
+    PROP_MARKETS,
+    hit_rates,
+    player_market_prior,
+    player_profile,
+    side_probabilities,
+)
 from src.betting.odds import expected_value
 from src.betting.odds_feed import fetch_game_odds, fetch_prop_odds
 from src.betting.parlay import Leg, analyze_parlay
@@ -263,47 +269,131 @@ def player(player_id: int, market: str = "pts", line: float | None = None) -> di
     if rows is None:
         raise HTTPException(404, "Jogador sem histórico.")
     day = service.today_et()
-    profile = player_profile(rows, market)
+    board = get_board()
+    team = rows["team"].iloc[-1]
+    profile = player_profile(rows, market, games=None, shooting=True)
     prior = player_market_prior(rows, market, rows["season"].iloc[-1], pd.Timestamp(day))
+    # Cotações de hoje no quadro: sem linha informada, a da casa vem antes da referência estatística.
+    quotes = [
+        {k: c[k] for k in ("side", "line", "odds", "bookmaker", "implied_probability", "fair_probability")}
+        for c in board["cards"]
+        if c["player_id"] == player_id and c["market"] == market and c["type"] == "priced"
+    ]
+    game = next((g for g in board["games"] if team in (g["home"], g["away"])), None)
     projection = None
     if prior is not None:
-        reference = line if line is not None else math.floor(prior["reference_mean"]) + 0.5
+        if line is not None:
+            reference, source = line, "Informada"
+        elif quotes:
+            # Linha principal: preço justo mais perto de 50% (não a de maior EV, que lidera o quadro).
+            main = min(
+                quotes,
+                key=lambda q: (abs((q["fair_probability"] or q["implied_probability"]) - 0.5), q["line"]),
+            )
+            reference, source = main["line"], f"Casa: {main['bookmaker']}"
+        else:
+            reference, source = (
+                math.floor(prior["reference_mean"]) + 0.5,
+                "Referência estatística da plataforma",
+            )
         probs = side_probabilities(prior["mean"], prior["shape"], reference)
-        calibration = get_board()["data_status"].get("prop_calibration")
-        from src.betting.backtest import calibrate_over
+        ml_state = get_state(db_path(), service.ML_STATE_PREFIX + day.isoformat(), None)
+        ml = service._ml_projection(ml_state, player_id, market, reference, team) if game else None
+        if ml:
+            projection = {
+                "mean": ml["mean"],
+                "over": ml["over"],
+                "under": ml["under"],
+                "raw_over": ml["base_over"],
+                "low": ml["low"],
+                "high": ml["high"],
+                "model": ml["model"]["label"],
+            }
+        else:
+            from src.betting.backtest import calibrate_over
 
-        over = calibrate_over(probs["over"], calibration)
-        projection = {
-            "mean": prior["mean"],
-            "minutes": prior["minutes"],
-            "line": reference,
-            "line_source": "Informada" if line is not None else "Referência estatística da plataforma",
-            "over": over,
-            "under": max(0.0, 1 - over - probs["push"]),
-            "raw_over": probs["over"],
-            "low": probs["low"],
-            "high": probs["high"],
-        }
+            over = calibrate_over(probs["over"], board["data_status"].get("prop_calibration"))
+            projection = {
+                "mean": prior["mean"],
+                "over": over,
+                "under": max(0.0, 1 - over - probs["push"]),
+                "raw_over": probs["over"],
+                "low": probs["low"],
+                "high": probs["high"],
+                "model": service.CURRENT_METHOD["label"],
+            }
+        projection |= {"minutes": prior["minutes"], "line": reference, "line_source": source}
     reference_line = projection["line"] if projection else line
-    hit_rate = None
-    if reference_line is not None and profile["recent"]:
-        values = [g["value"] for g in profile["recent"]]
-        hit_rate = {
-            "line": reference_line,
-            "over": sum(v > reference_line for v in values),
-            "games": len(values),
-        }
+    values = [g["value"] for g in profile["recent"]]
     return clean(
         {
             "player_id": player_id,
             "player_name": rows["player_name"].iloc[-1],
-            "team": rows["team"].iloc[-1],
+            "team": team,
             "market": market,
             "market_label": PROP_MARKETS[market].label,
             "markets": {k: m.label for k, m in PROP_MARKETS.items()},
             "profile": profile,
             "projection": projection,
-            "hit_rate": hit_rate,
+            "hit_rates": hit_rates(values, reference_line) if reference_line is not None else [],
+            "quotes": quotes,
+            "opponent": (game["away"] if game["home"] == team else game["home"]) if game else None,
+        }
+    )
+
+
+MIN_ZONE_ATTEMPTS_AGAINST = 30  # abaixo disso a defesa na zona fica sem posição no ranking
+
+
+def _shot_reference(season: str) -> dict:
+    """Referência da liga e defesa por zona na temporada, recalculadas só quando o banco muda."""
+    from src.shot_features import league_zone_rates, opponent_zone_defense
+    from src.shot_storage import read_shots_for_zone_reference
+
+    path = db_path()
+    key = ("shots", str(path), service._db_version(path), season)
+    cached = service._CACHE.get(key)
+    if cached is None:
+        shots = read_shots_for_zone_reference(path)
+        shots = shots.loc[shots["season"].eq(season)]
+        defense = opponent_zone_defense(shots)
+        defense = defense.loc[defense["attempts_against"].ge(MIN_ZONE_ATTEMPTS_AGAINST)].copy()
+        by_zone = defense.groupby("shot_zone_basic")["points_per_shot_against"]
+        # 1 = defesa que mais cede pontos por arremesso na zona (a mais favorável ao arremessador).
+        defense["rank"] = by_zone.rank(ascending=False, method="min")
+        defense["teams"] = by_zone.transform("size")
+        cached = {"league": league_zone_rates(shots), "defense": defense}
+        service._CACHE[key] = cached
+    return cached
+
+
+@app.get("/api/players/{player_id}/shots")
+def player_shots(player_id: int, opponent: str | None = None) -> dict:
+    """Zonas de arremesso do jogador na temporada contra a liga e, se informado, a defesa do adversário."""
+    from src.nba_teams import TEAM_ABBREVIATION_TO_NAME
+    from src.shot_features import compare_to_league, zone_summary
+    from src.shot_storage import read_player_shots
+
+    shots = read_player_shots(db_path(), player_id=player_id)
+    team_name = TEAM_ABBREVIATION_TO_NAME.get(opponent or "")
+    if shots.empty:
+        return {"season": None, "games": 0, "attempts": 0, "zones": [], "opponent": None}
+    season = shots["season"].max()
+    shots = shots.loc[shots["season"].eq(season)]
+    reference = _shot_reference(season)
+    zones = compare_to_league(zone_summary(shots), reference["league"])
+    zones["points_share"] = zones["points"] / max(int(zones["points"].sum()), 1)
+    if team_name:
+        defense = reference["defense"].drop(columns="zone_label")
+        rows = defense.loc[defense["defending_team"].eq(team_name)].drop(columns="defending_team")
+        zones = zones.merge(rows, on="shot_zone_basic", how="left")
+    return clean(
+        {
+            "season": season,
+            "games": int(shots["game_id"].nunique()),
+            "attempts": int(len(shots)),
+            "zones": zones.drop(columns=["avg_distance"]).to_dict("records"),
+            "opponent": opponent if team_name else None,
         }
     )
 

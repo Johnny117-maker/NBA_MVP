@@ -16,12 +16,20 @@ export interface RecentGame {
   opponent: string;
   value: number;
   minutes: number;
+  is_home?: number | null;
+  fgm?: number | null;
+  fga?: number | null;
+  fg3m?: number | null;
+  fg3a?: number | null;
+  ftm?: number | null;
+  fta?: number | null;
 }
 
 export interface Profile {
   season: string;
   season_games: number;
   season_mean: number | null;
+  season_median?: number | null;
   last5: number | null;
   last10: number | null;
   last15: number | null;

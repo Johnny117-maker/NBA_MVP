@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { HistoryVsLine } from "@/components/charts";
 import { ErrorState, LoadingGrid, StatTile } from "@/components/common";
+import { ShotZones } from "@/components/shot-zones";
 import { type Profile, useApi } from "@/lib/api";
 import { num, pct } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -26,13 +27,29 @@ interface PlayerDetail {
     raw_over: number;
     low: number;
     high: number;
+    model: string;
   } | null;
-  hit_rate: { line: number; over: number; games: number } | null;
+  hit_rates: HitRate[];
+  quotes: { side: string; line: number; odds: number; bookmaker: string; implied_probability: number; fair_probability: number | null }[];
+  opponent: string | null;
 }
+
+interface HitRate {
+  window: string;
+  games: number;
+  over: number;
+  under: number;
+  push: number;
+  mean: number | null;
+  median: number | null;
+}
+
+const WINDOW_SIZE: Record<string, number | null> = { L5: 5, L10: 10, L15: 15, L30: 30, Temporada: null };
 
 export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerId: number; initialMarket?: string }) {
   const [market, setMarket] = useState(initialMarket);
   const [lineText, setLineText] = useState("");
+  const [windowKey, setWindowKey] = useState("L15");
   const parsedLine = Number(lineText.replace(",", "."));
   const line = lineText && Number.isFinite(parsedLine) ? parsedLine : null;
   const query = `/api/players/${playerId}?market=${market}${line !== null ? `&line=${line}` : ""}`;
@@ -42,6 +59,16 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
   if (!data) return loading ? <LoadingGrid rows={2} /> : null;
   const p = data.projection;
   const profile = data.profile;
+  const rateLine = p?.line ?? line;
+  const size = WINDOW_SIZE[windowKey];
+  const shown = size == null ? profile.recent : profile.recent.slice(-size);
+  const selected = data.hit_rates.find((r) => r.window === windowKey);
+  const seasonRate = data.hit_rates.find((r) => r.window === "Temporada");
+  // Cotação na linha da análise. Sem margem só quando a casa cota os dois lados (fair); senão, a implícita
+  // do próprio lado, com margem, sem inverter.
+  const atLine = data.quotes.filter((q) => q.line === rateLine);
+  const quote = atLine.find((q) => q.fair_probability != null) ?? atLine[0] ?? null;
+  const fairOver = quote?.fair_probability != null ? (quote.side === "Over" ? quote.fair_probability : 1 - quote.fair_probability) : null;
 
   return (
     <div className="space-y-4 rounded-xl border border-border bg-card p-4">
@@ -49,8 +76,9 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
         <div>
           <p className="text-xs text-muted-foreground">{data.team}</p>
           <h2 className="text-xl font-semibold">{data.player_name}</h2>
+          {data.opponent && <p className="text-xs text-muted-foreground">Jogo de hoje contra {data.opponent}</p>}
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <select value={market} onChange={(e) => setMarket(e.target.value)} aria-label="Mercado" className="rounded-lg border border-input bg-background px-3 py-1.5 text-sm">
             {Object.entries(data.markets).map(([key, label]) => (
               <option key={key} value={key}>
@@ -70,21 +98,74 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatTile label="Projeção" value={num(p?.mean)} detail={p ? `80%: ${num(p.low, 0)}–${num(p.high, 0)} · ${num(p.minutes, 0)} min` : "Sem projeção"} />
+        <StatTile
+          label="Projeção (não é resultado)"
+          value={num(p?.mean)}
+          detail={p ? `${p.model} · 80%: ${num(p.low, 0)}–${num(p.high, 0)} · ${num(p.minutes, 0)} min` : "Sem projeção"}
+        />
         <StatTile
           label={p ? `Over ${num(p.line)}` : "Over"}
           value={pct(p?.over)}
-          detail={p ? `${p.line_source} · bruta ${pct(p.raw_over)}` : undefined}
+          detail={p ? `Probabilidade estimada · linha: ${p.line_source}` : undefined}
         />
-        <StatTile label={p ? `Under ${num(p.line)}` : "Under"} value={pct(p?.under)} detail="Probabilidade estimada, não odd" />
+        <StatTile label={p ? `Under ${num(p.line)}` : "Under"} value={pct(p?.under)} detail={p ? `Sem calibração: Over ${pct(p.raw_over)}` : undefined} />
         <StatTile
-          label="Acima da linha (últimos jogos)"
-          value={data.hit_rate ? `${data.hit_rate.over}/${data.hit_rate.games}` : "—"}
-          detail="Frequência histórica, sem ajuste de contexto"
+          label="Odds de hoje"
+          value={quote ? (fairOver != null ? `${pct(fairOver)} Over` : `${pct(quote.implied_probability)} ${quote.side}`) : "—"}
+          detail={
+            quote
+              ? `${quote.bookmaker}: ${quote.side} ${num(quote.line)} @ ${num(quote.odds, 2)} · implícita ${fairOver != null ? "sem margem" : "com margem da casa"}`
+              : "Sem cotação de casa nesta linha hoje"
+          }
         />
       </div>
 
-      <HistoryVsLine games={profile.recent} line={p?.line ?? line} height={200} />
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-sm font-semibold">Hit rate contra a linha {num(rateLine)}</h3>
+          <p className="text-xs text-muted-foreground">Frequência observada nos jogos da temporada, não probabilidade. Clique numa janela para filtrar o gráfico.</p>
+        </div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5" role="radiogroup" aria-label="Janela de jogos">
+          {data.hit_rates.map((r) => {
+            const share = r.games ? r.over / r.games : null;
+            return (
+              <button
+                key={r.window}
+                role="radio"
+                aria-checked={windowKey === r.window}
+                onClick={() => setWindowKey(r.window)}
+                className={cn(
+                  "rounded-lg border px-3 py-2 text-left transition-colors",
+                  windowKey === r.window ? "border-primary bg-primary/10" : "border-border hover:bg-accent/40",
+                )}
+              >
+                <span className="flex items-baseline justify-between text-xs text-muted-foreground">
+                  {r.window} <span>{r.games} j</span>
+                </span>
+                <span className={cn("tabular block text-lg font-semibold", share == null ? "" : share >= 0.5 ? "text-positive" : "text-negative")}>
+                  {pct(share, 0)} <span className="text-xs font-normal text-muted-foreground">Over</span>
+                </span>
+                <span className="tabular block text-xs text-muted-foreground">
+                  {r.over} O · {r.under} U{r.push ? ` · ${r.push} P` : ""}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+        {fairOver != null && seasonRate && seasonRate.games > 0 && (
+          <p className="text-xs text-muted-foreground">
+            Temporada {pct(seasonRate.over / seasonRate.games, 0)} Over contra {pct(fairOver, 0)} implícito nas odds (sem margem). Frequência passada não
+            ajusta adversário, minutos nem amostra.
+          </p>
+        )}
+      </div>
+
+      <div>
+        <p className="mb-1 text-xs text-muted-foreground">
+          Game log · {windowKey} · resultado real por jogo (verde Over, vermelho Under, cinza Push)
+        </p>
+        <HistoryVsLine games={shown} line={rateLine} height={240} mean={selected?.mean} median={selected?.median} />
+      </div>
 
       <dl className="tabular grid grid-cols-3 gap-3 text-sm sm:grid-cols-6">
         {(
@@ -107,9 +188,14 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
         ))}
       </dl>
       <p className="text-xs text-muted-foreground">
-        Sem odd informada, a linha é a referência estatística da plataforma (média arredondada + 0,5), não a linha de
-        uma casa.
+        Sem linha digitada, vale a linha da casa de hoje; sem cotação, a referência estatística da plataforma (média
+        arredondada + 0,5).
       </p>
+
+      <div className="space-y-2 border-t border-border pt-4">
+        <h3 className="text-sm font-semibold">Zonas de arremesso</h3>
+        <ShotZones playerId={data.player_id} opponent={data.opponent} />
+      </div>
     </div>
   );
 }

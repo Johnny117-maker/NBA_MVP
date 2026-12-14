@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -137,8 +139,18 @@ def side_probabilities(mean: float, shape: float, line: float) -> dict[str, floa
     return {"over": over, "under": under, "push": push, "low": low, "high": high}
 
 
-def player_profile(player_history: pd.DataFrame, market: str, opponent: str | None = None) -> dict:
-    """Médias (temporada, 5, 10, 15), desvio, consistência e confronto, sem projeção."""
+def player_profile(
+    player_history: pd.DataFrame,
+    market: str,
+    opponent: str | None = None,
+    games: int | None = 15,
+    shooting: bool = False,
+) -> dict:
+    """Médias (temporada, 5, 10, 15), desvio, consistência e confronto, sem projeção.
+
+    `recent` traz os últimos `games` jogos da temporada (None = todos); `shooting` acrescenta mando e
+    arremessos por jogo (só no detalhe: no quadro o perfil vai em cada card e pesaria ~3 MB).
+    """
     rows = player_history.sort_values("game_date")
     season = rows["season"].iloc[-1]
     current = rows.loc[rows["season"].eq(season)]
@@ -157,6 +169,7 @@ def player_profile(player_history: pd.DataFrame, market: str, opponent: str | No
         "season": season,
         "season_games": int(len(values)),
         "season_mean": season_mean,
+        "season_median": float(values.median()) if len(values) else None,
         "last5": mean_last(5),
         "last10": mean_last(10),
         "last15": mean_last(15),
@@ -167,9 +180,53 @@ def player_profile(player_history: pd.DataFrame, market: str, opponent: str | No
         "vs_opponent_mean": float(versus[market].mean()) if len(versus) else None,
         "vs_opponent_games": int(len(versus)),
         "recent": [
-            {"date": d.date().isoformat(), "opponent": o, "value": float(v), "minutes": float(m)}
-            for d, o, v, m in current[["game_date", "opponent", market, "minutes"]]
-            .tail(15)
-            .itertuples(index=False)
+            {
+                "date": g.game_date.date().isoformat(),
+                "opponent": g.opponent,
+                "value": float(getattr(g, market)),
+                "minutes": float(g.minutes),
+            }
+            | ({k: _int_or_none(getattr(g, k, None)) for k in _GAME_EXTRAS} if shooting else {})
+            for g in (current if games is None else current.tail(games)).itertuples(index=False)
         ],
     }
+
+
+# Campos do jogo para o tooltip do game log (arremessos e mando).
+_GAME_EXTRAS = ("is_home", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta")
+
+
+def _int_or_none(value: Any) -> int | None:
+    return None if value is None or pd.isna(value) else int(value)
+
+
+HIT_RATE_WINDOWS: tuple[tuple[str, int | None], ...] = (
+    ("L5", 5),
+    ("L10", 10),
+    ("L15", 15),
+    ("L30", 30),
+    ("Temporada", None),
+)
+
+
+def hit_rates(values: Sequence[float], line: float) -> list[dict]:
+    """Over/Under/Push de cada janela contra uma linha (valores em ordem cronológica).
+
+    Frequência observada, não probabilidade: não ajusta adversário, minutos nem amostra pequena.
+    """
+    rows = []
+    for label, n in HIT_RATE_WINDOWS:
+        window = values if n is None else values[-n:]  # janela maior que o histórico = todos os jogos
+        series = pd.Series(window, dtype=float)
+        rows.append(
+            {
+                "window": label,
+                "games": len(window),
+                "over": int((series > line).sum()),
+                "under": int((series < line).sum()),
+                "push": int((series == line).sum()),
+                "mean": float(series.mean()) if len(series) else None,
+                "median": float(series.median()) if len(series) else None,
+            }
+        )
+    return rows

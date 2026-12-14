@@ -143,7 +143,15 @@ def test_jogadores_e_times(client):
     detail = client.get("/api/players/1", params={"market": "pra", "line": 30.5}).json()
     assert detail["projection"]["line"] == 30.5
     assert 0 <= detail["projection"]["over"] <= 1
-    assert detail["hit_rate"]["games"] == 15
+    rates = {r["window"]: r for r in detail["hit_rates"]}
+    assert rates["L15"]["games"] == 15
+    assert rates["Temporada"]["games"] == len(detail["profile"]["recent"]) == 20
+    assert all(r["over"] + r["under"] + r["push"] == r["games"] for r in rates.values())
+    # Sem linha informada vale a linha da casa no quadro de hoje (17,5), não a referência estatística.
+    default = client.get("/api/players/1", params={"market": "pts"}).json()
+    assert default["projection"]["line"] == 17.5 and default["projection"]["line_source"] == "Casa: Casa"
+    assert {q["side"] for q in default["quotes"]} <= {"Over", "Under"} and default["quotes"]
+    assert default["opponent"] == "BBB"
     assert client.get("/api/players/1", params={"market": "xyz"}).status_code == 422
     assert client.get("/api/players/999").status_code == 404
     leaders = client.get("/api/players/leaders", params={"market": "pts"}).json()

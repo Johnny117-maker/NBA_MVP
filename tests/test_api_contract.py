@@ -23,8 +23,8 @@ CARD = {
 }  # fmt: skip
 # web/src/lib/api.ts — Profile e RecentGame
 PROFILE = {
-    "season", "season_games", "season_mean", "last5", "last10", "last15", "std", "consistency",
-    "minutes_last10", "usage_last10", "vs_opponent_mean", "vs_opponent_games", "recent",
+    "season", "season_games", "season_mean", "season_median", "last5", "last10", "last15", "std",
+    "consistency", "minutes_last10", "usage_last10", "vs_opponent_mean", "vs_opponent_games", "recent",
 }  # fmt: skip
 RECENT_GAME = {"date", "opponent", "value", "minutes"}
 # web/src/lib/api.ts — Card.line_movement
@@ -62,10 +62,20 @@ PLAYER_ROW = {"player_id", "player_name", "team", "games"}
 # web/src/components/player-detail.tsx — PlayerDetail
 PLAYER_DETAIL = {
     "player_id", "player_name", "team", "market", "market_label", "markets", "profile", "projection",
-    "hit_rate",
+    "hit_rates", "quotes", "opponent",
 }  # fmt: skip
-PLAYER_PROJECTION = {"mean", "minutes", "line", "line_source", "over", "under", "raw_over", "low", "high"}
-HIT_RATE = {"line", "over", "games"}
+PLAYER_PROJECTION = {
+    "mean", "minutes", "line", "line_source", "over", "under", "raw_over", "low", "high", "model",
+}  # fmt: skip
+HIT_RATE = {"window", "games", "over", "under", "push", "mean", "median"}
+RECENT_GAME_DETAIL = RECENT_GAME | {"is_home", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta"}
+QUOTE = {"side", "line", "odds", "bookmaker", "implied_probability", "fair_probability"}
+# web/src/components/shot-zones.tsx — ShotZones
+SHOTS = {"season", "games", "attempts", "zones", "opponent"}
+ZONE = {
+    "shot_zone_basic", "zone_label", "attempts", "makes", "points", "fg_pct", "frequency", "points_share",
+    "points_per_shot", "league_fg_pct", "diff_fg_pct", "shrunk_fg_pct",
+}  # fmt: skip
 # web/src/app/props/page.tsx — Leader
 LEADER = {
     "player_id", "player_name", "team", "games", "season_mean", "last5", "last10", "std", "consistency",
@@ -182,7 +192,13 @@ def test_contrato_de_jogadores_e_times(client):  # noqa: F811
     _has(detail, PLAYER_DETAIL, "PlayerDetail")
     _has(detail["profile"], PROFILE, "Profile")
     _has(detail["projection"], PLAYER_PROJECTION, "PlayerDetail.projection")
-    _has(detail["hit_rate"], HIT_RATE, "PlayerDetail.hit_rate")
+    for row in detail["hit_rates"]:
+        _has(row, HIT_RATE, "PlayerDetail.hit_rates")
+    for row in detail["profile"]["recent"]:
+        _has(row, RECENT_GAME_DETAIL, "RecentGame (detalhe)")
+    for row in client.get("/api/players/1", params={"market": "pts"}).json()["quotes"]:
+        _has(row, QUOTE, "PlayerDetail.quotes")
+    _has(client.get("/api/players/1/shots").json(), SHOTS, "ShotZones")
     leaders = client.get("/api/players/leaders", params={"market": "pts", "min_games": 5, "limit": 40}).json()
     assert leaders
     for row in leaders:
