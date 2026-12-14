@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 from scipy.stats import nbinom
 
+from .betting.grading import under_against_projection
 from .live_types import LiveGame, LivePlayer, utc_now
 
 PROP_LABELS = {"pts": "Pontos", "reb": "Rebotes", "ast": "Assistências"}
@@ -126,7 +127,7 @@ def _conditional_from_prior(
         "low": low,
         "high": high,
         "remaining_minutes": remaining,
-        "eligible": not settled and prior["minutes"] >= 15,
+        "eligible": not settled and prior["minutes"] >= 15 and not under_against_projection(side, mean, line),
         "confidence": "Amostra curta" if prior["season_games"] < 5 else "Experimental",
         "source": game.source,
         "line_source": "Referência estatística",

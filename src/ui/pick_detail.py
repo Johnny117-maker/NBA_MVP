@@ -3,6 +3,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from src.betting.grading import under_against_projection
 from src.prop_explanations import compare_line, line_context, projection_components
 
 
@@ -59,6 +60,8 @@ def _line_comparison(stat: str, estimate: dict, player: dict, labels: dict, key:
             f"A produção estimada é {estimate['projected']:.1f} {labels[stat].lower()}; "
             "o resultado real pode ficar acima ou abaixo dessa média."
         )
+        if under_against_projection(preferred, estimate["projected"], line):
+            st.warning("A projeção está acima da linha: a plataforma não indica o Under neste caso.")
     return line, context
 
 

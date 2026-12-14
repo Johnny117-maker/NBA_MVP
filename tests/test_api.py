@@ -265,6 +265,9 @@ def test_card_usa_projecao_do_modelo_aprovado(client):
     assert over_card["raw_probability"] == pytest.approx(0.61)
     assert over_card["probability"] == pytest.approx(0.61) and over_card["push_probability"] == 0
     assert under_card["probability"] == pytest.approx(0.39)
+    # Projeção 19,0 acima da linha 17,5: o Under nunca é indicado, qualquer que seja o EV.
+    assert under_card["grade"] in ("Sem vantagem estatística", "Evitar aposta")
+    assert under_card["reasons"][0].startswith("Under com a projeção acima da linha")
     assert over_card["expected_value"] == pytest.approx(0.61 * 1.95 - 1)
     other = next(c for c in cards if c["selection"] == "Jogador 4")  # sem projeção: método atual
     assert other["model"]["source"] == "metodo_atual"

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from .betting.grading import under_against_projection
 from .data_quality import bulletin_quality, bulletin_usable
 from .entity_ids import normalized_name
 from .injuries import filter_pick_players, injury_snapshot
@@ -499,6 +500,8 @@ def apply_frozen_pregame_props(path: str | Path, rows: list[dict], day: str) -> 
         if row["state"] == "pre" and entry is not None:
             snapshot, prediction = entry
             side = "Over" if prediction["over"] >= prediction["under"] else "Under"
+            if under_against_projection(side, prediction["projected"], prediction["line"]):
+                continue  # a plataforma não indica Under com a projeção acima da linha
             row = {
                 **row,
                 **{key: prediction[key] for key in ("projected", "low", "high", "line", "over", "under")},

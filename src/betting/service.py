@@ -245,6 +245,10 @@ def _player_card(
     edge_value = edge(p, odds) if odds else None
     market_p = ((quote or {}).get("fair_probability") or implied_probability(odds)) if odds else None
     assessment = grading.assess(p, ev, edge_value, ctx, market_p, grading.PROP_VALIDATED_RANGE)
+    if grading.under_against_projection(side, mean, line):
+        if grading.GRADE_RANK[assessment.grade] < grading.GRADE_RANK[grading.NO_EDGE]:
+            assessment.grade = grading.NO_EDGE
+        assessment.reasons = [grading.UNDER_ABOVE_PROJECTION, *assessment.reasons]
     label = PROP_MARKETS[market].label
     return {
         "id": f"{game.key}|player|{player['player_id']}|{market}|{side}|{line}",
@@ -544,7 +548,8 @@ def build_board(
                             game, player, market, prior, profile, side, line, None, ctx, None, calibration, ml
                         )
                         card["rest_days"] = rest.get(player["team"])
-                        readings.append(card)
+                        if not grading.under_against_projection(card["side"], card["projection"], line):
+                            readings.append(card)
         cards.extend(game_cards)
         priced_good = [
             c for c in game_cards if grading.GRADE_RANK[c["grade"]] <= grading.GRADE_RANK[grading.MODERATE]

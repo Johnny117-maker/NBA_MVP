@@ -55,6 +55,18 @@ class Assessment:
     reasons: list[str] = field(default_factory=list)
 
 
+UNDER_ABOVE_PROJECTION = "Under com a projeção acima da linha: a plataforma não indica este lado"
+
+
+def under_against_projection(side: str, projection: float | None, line: float | None) -> bool:
+    """Regra do dono: não indicar Under quando a projeção (média) fica acima da linha.
+
+    Em contagens assimétricas o Under pode ter mais de 50% mesmo assim (média acima da mediana);
+    a plataforma prefere não indicar a ir contra a própria projeção.
+    """
+    return side == "Under" and projection is not None and line is not None and projection > line
+
+
 def statistical_confidence(ctx: Context) -> str:
     """Alta / Média / Baixa pela solidez da estimativa (não é probabilidade de acerto)."""
     if ctx.season_games < 5 or ctx.coefficient_of_variation > 0.9 or not ctx.injury_bulletin_ok:
