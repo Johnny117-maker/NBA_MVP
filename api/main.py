@@ -1,6 +1,6 @@
 """API do NBA Analytics Lab: expõe os modelos e a lógica de apostas de `src/` ao frontend.
 
-Executar: `python -m uvicorn api.main:app --reload` (porta 8000).
+Executar: `python -m uvicorn api.main:app` (porta 8000; `--reload` só ao editar o código).
 Nenhuma regra estatística mora aqui: as rotas só chamam `src/betting` e `src/`.
 """
 
