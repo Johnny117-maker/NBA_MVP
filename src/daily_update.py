@@ -8,6 +8,7 @@ estiver incompleto.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from collections.abc import Callable
@@ -18,6 +19,8 @@ from .live_providers import ApiKeys
 from .live_store import read_live_games, set_state
 from .live_types import EASTERN, utc_now
 from .season_sync import SeasonSync
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_ATTEMPTS = 3
 DEFAULT_WAIT_SECONDS = 20 * 60
@@ -89,6 +92,14 @@ def _settle_tracker(db_path: str | Path, today: str) -> int:
     )
 
 
+def _sync_play_types(db_path: Path) -> dict:
+    from .current_roster import current_nba_season
+    from .history_store import history_root
+    from .play_types import sync
+
+    return sync(current_nba_season(), history_root(db_path))
+
+
 def run_daily_update(
     db_path: str | Path,
     keys: ApiKeys | None = None,
@@ -154,6 +165,13 @@ def run_daily_update(
         report["bets_settled"] = _settle_tracker(db_path, utc_now().astimezone(EASTERN).date().isoformat())
     except (sqlite3.Error, OSError, ValueError, KeyError):
         report["bets_settled"] = 0
+
+    try:
+        # Play types (Synergy) são contexto opcional: stats.nba.com fora do ar não derruba os jogos.
+        report["play_types"] = _sync_play_types(db_path)
+    except (OSError, ValueError, KeyError) as error:  # requests.RequestException herda de OSError
+        logger.warning("Sincronização de play types falhou", exc_info=True)
+        report["play_types"] = {"error": type(error).__name__}
 
     report["status"] = (
         "source_unavailable"

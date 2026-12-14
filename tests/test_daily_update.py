@@ -99,6 +99,15 @@ class _FakeSync:
 _NOW = datetime.combine(DAY + timedelta(days=1), time(10), tzinfo=UTC)
 
 
+@pytest.fixture(autouse=True)
+def _offline_play_types(monkeypatch):
+    # A etapa de play types chamaria o stats.nba.com; aqui ela sempre falha como sem rede.
+    def offline(db_path):
+        raise ConnectionError("sem rede no teste")
+
+    monkeypatch.setattr(daily_update, "_sync_play_types", offline)
+
+
 def _patch_sync(monkeypatch, db, complete_on, calls):
     monkeypatch.setattr(daily_update, "SeasonSync", lambda *a, **k: _FakeSync(db, complete_on, calls))
     monkeypatch.setattr(daily_update, "utc_now", lambda: _NOW)
@@ -144,3 +153,10 @@ def test_update_is_ok_when_there_were_no_games_the_day_before(db, monkeypatch):
     report = run_daily_update(db, attempts=1)
     assert report["status"] == "ok"
     assert report["previous_day"]["status"] == "no_games"
+
+
+def test_play_types_failure_does_not_break_the_update(db, monkeypatch):
+    _patch_sync(monkeypatch, db, complete_on=99, calls=[])
+    report = run_daily_update(db, attempts=1)
+    assert report["status"] == "ok"
+    assert report["play_types"] == {"error": "ConnectionError"}

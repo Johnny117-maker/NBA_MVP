@@ -4,7 +4,9 @@ import { useState } from "react";
 
 import { HistoryVsLine } from "@/components/charts";
 import { ErrorState, LoadingGrid, StatTile } from "@/components/common";
+import { PlayTypes } from "@/components/play-types";
 import { ShotZones } from "@/components/shot-zones";
+import { SimilarPlayers } from "@/components/similar-players";
 import { type Profile, useApi } from "@/lib/api";
 import { num, pct } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -195,6 +197,16 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
       <div className="space-y-2 border-t border-border pt-4">
         <h3 className="text-sm font-semibold">Zonas de arremesso</h3>
         <ShotZones playerId={data.player_id} opponent={data.opponent} />
+      </div>
+
+      <div className="space-y-2 border-t border-border pt-4">
+        <h3 className="text-sm font-semibold">Tipos de jogada</h3>
+        <PlayTypes playerId={data.player_id} opponent={data.opponent} />
+      </div>
+
+      <div className="space-y-2 border-t border-border pt-4">
+        <h3 className="text-sm font-semibold">Jogadores semelhantes</h3>
+        <SimilarPlayers playerId={data.player_id} market={market} marketLabel={data.market_label} opponent={data.opponent} />
       </div>
     </div>
   );

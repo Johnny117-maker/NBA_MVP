@@ -362,7 +362,12 @@ def _shot_reference(season: str) -> dict:
         # 1 = defesa que mais cede pontos por arremesso na zona (a mais favorável ao arremessador).
         defense["rank"] = by_zone.rank(ascending=False, method="min")
         defense["teams"] = by_zone.transform("size")
-        cached = {"league": league_zone_rates(shots), "defense": defense}
+        zone_counts = shots.groupby(["player_id", "shot_zone_basic"]).size().unstack(fill_value=0)
+        cached = {
+            "league": league_zone_rates(shots),
+            "defense": defense,
+            "zone_frequency": zone_counts.div(zone_counts.sum(axis=1), axis=0),
+        }
         service._CACHE[key] = cached
     return cached
 
@@ -394,6 +399,108 @@ def player_shots(player_id: int, opponent: str | None = None) -> dict:
             "attempts": int(len(shots)),
             "zones": zones.drop(columns=["avg_distance"]).to_dict("records"),
             "opponent": opponent if team_name else None,
+        }
+    )
+
+
+@app.get("/api/players/{player_id}/similar")
+def player_similar(
+    player_id: int, market: str = "pts", opponent: str | None = None, n: int = Query(8, ge=1, le=20)
+) -> dict:
+    """Semelhantes pelo perfil da temporada e, com `opponent`, como produziram contra ele."""
+    from src.history_store import history_root
+    from src.play_types import load_positions
+    from src.similar_players import main_lines, player_vectors, similar_players, versus_opponent
+
+    if market not in PROP_MARKETS:
+        raise HTTPException(422, f"Mercado desconhecido: {market}")
+    context = service.load_context(db_path())
+    rows = context["by_player"].get(player_id)
+    if rows is None:
+        raise HTTPException(404, "Jogador sem histórico.")
+    history = context["history"]
+    season = rows["season"].iloc[-1]
+    zones = _shot_reference(season)["zone_frequency"]
+    similar = similar_players(player_vectors(history, season, zones, include=player_id), player_id, n)
+    current = history.loc[history["season"].eq(season)]
+    by_player = current.groupby("player_id")[market]
+    known = load_positions(history_root(db_path())).dropna(subset=["player_id"])
+    positions = dict(zip(known["player_id"].astype(int), known["position"], strict=True))
+    players = [
+        {
+            "player_id": int(pid),
+            "player_name": r.player_name,
+            "team": r.team,
+            "position": positions.get(int(pid)),
+            "games": int(r.games),
+            "minutes": r.minutes,
+            "pts": r.pts,
+            "reb": r.reb,
+            "ast": r.ast,
+            "market_mean": float(by_player.get_group(pid).mean()),
+            "market_last5": float(by_player.get_group(pid).tail(5).mean()),
+            "similarity": r.similarity,
+        }
+        for pid, r in similar.iterrows()
+    ]
+    games: list[dict] = []
+    summary = None
+    if opponent and len(similar):
+        lines = main_lines(tracking.database_predictions_path(db_path()), market)
+        versus = versus_opponent(history, similar, opponent, market, season, lines)
+        games = versus.to_dict("records")
+        priced = versus.dropna(subset=["line"])
+        summary = {
+            "games": int(len(versus)),
+            "above_own_mean": int(versus["diff_pct"].gt(0).sum()),
+            "mean_diff_pct": float(versus["diff_pct"].mean()) if len(versus) else None,
+            "with_line": int(len(priced)),
+            "over": int(priced["side"].eq("Over").sum()),
+            "under": int(priced["side"].eq("Under").sum()),
+        }
+    return clean(
+        {
+            "season": season,
+            "market": market,
+            "opponent": opponent,
+            "players": players,
+            "versus": games,
+            "summary": summary,
+        }
+    )
+
+
+@app.get("/api/players/{player_id}/play-types")
+def player_play_types(player_id: int, opponent: str | None = None) -> dict:
+    """Pontos por tipo de jogada (Synergy, temporada) e a defesa do adversário em cada tipo."""
+    from src.history_store import history_root
+    from src.play_types import PLAY_TYPE_LABELS, load_play_types, team_defense_ranks
+
+    rows = service.load_context(db_path())["by_player"].get(player_id)
+    if rows is None:
+        raise HTTPException(404, "Jogador sem histórico.")
+    season = rows["season"].iloc[-1]
+    data = load_play_types(season, history_root(db_path()))
+    offense = data.loc[data["kind"].eq("player_offense") & data["player_id"].eq(player_id)].copy()
+    if offense.empty:
+        return {"season": season, "play_types": [], "opponent": None}
+    offense["points_per_game"] = offense["points"] / offense["games"]
+    offense["points_share"] = offense["points"] / offense["points"].sum()
+    offense["label"] = offense["play_type"].map(PLAY_TYPE_LABELS).fillna(offense["play_type"])
+    keep = ["play_type", "label", "games", "possessions", "points", "points_per_game", "points_share", "ppp"]
+    offense = offense[[*keep, "frequency", "percentile"]]
+    defense = team_defense_ranks(data)
+    defense = defense.loc[defense["team"].eq(opponent)] if opponent else defense.iloc[:0]
+    if len(defense):
+        columns = {"ppp": "opp_ppp", "rank": "opp_rank", "teams": "opp_teams"}
+        offense = offense.merge(
+            defense[["play_type", *columns]].rename(columns=columns), on="play_type", how="left"
+        )
+    return clean(
+        {
+            "season": season,
+            "play_types": offense.sort_values("points", ascending=False).to_dict("records"),
+            "opponent": opponent if len(defense) else None,
         }
     )
 
