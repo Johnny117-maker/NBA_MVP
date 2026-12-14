@@ -392,8 +392,9 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
             logging.getLogger(__name__).warning("Acervo do boletim oficial indisponível", exc_info=True)
     injury_report = None
     if games:
-        # shortcut: às 07:00/12:00 BRT a última versão publicada é anterior ao corte (17:00 ET ou 1 h antes
-        # do jogo), então a projeção usa a que existe; para igualar o treino, rodar também no fim da tarde ET.
+        # Às 07:00/12:00 BRT a última versão é anterior ao corte do treino (17:00 ET ou 1 h antes do jogo)
+        # e a projeção usa a que existe; a rodada das 19:15 BRT (scripts/schedule_daily_update.ps1) já
+        # encontra a versão das 17:00 ET publicada.
         try:
             if download:
                 fetch_latest(db_path)
