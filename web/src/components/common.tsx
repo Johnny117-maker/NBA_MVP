@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, CircleCheck, CircleSlash, Database, RefreshCw } from "lucide-react";
+import { AlertTriangle, CircleCheck, CircleSlash, Database, RefreshCw, Search } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { ApiError, DataStatus } from "@/lib/api";
@@ -39,6 +39,29 @@ export function Section({ title, hint, children, className }: { title: string; h
       </div>
       {children}
     </section>
+  );
+}
+
+const fold = (text: string) => text.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+
+/** Busca sem acento nem caixa: "jokic" acha "Nikola Jokić". */
+export function matchesName(name: string, query: string) {
+  return fold(name).includes(fold(query.trim()));
+}
+
+export function PlayerSearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <label className="relative text-sm">
+      <span className="sr-only">Buscar jogador</span>
+      <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+      <input
+        type="search"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Buscar jogador"
+        className="w-56 rounded-lg border border-input bg-card py-1.5 pr-3 pl-8 text-sm"
+      />
+    </label>
   );
 }
 

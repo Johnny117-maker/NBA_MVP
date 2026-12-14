@@ -3,7 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 
-import { Disclaimer, ErrorState, LoadingGrid, PageHeader, Section } from "@/components/common";
+import { Disclaimer, ErrorState, LoadingGrid, matchesName, PageHeader, PlayerSearch, Section } from "@/components/common";
 import { OpportunityCard } from "@/components/opportunity-card";
 import { PlayerDetailPanel } from "@/components/player-detail";
 import { type Board, useApi } from "@/lib/api";
@@ -32,14 +32,21 @@ function Props() {
   const params = useSearchParams();
   const router = useRouter();
   const [market, setMarket] = useState("pts");
+  const [query, setQuery] = useState("");
+  const searching = query.trim() !== "";
   const selected = params.get("player");
   const leaders = useApi<Leader[]>(`/api/players/leaders?market=${market}&min_games=5&limit=40`);
   const board = useApi<Board>("/api/board");
-  const todays = [...(board.data?.cards ?? []), ...(board.data?.readings ?? [])].filter((c) => c.bet_type === "player" && c.market === market);
+  const todays = [...(board.data?.cards ?? []), ...(board.data?.readings ?? [])].filter(
+    // Com busca ativa, mostra o jogador em todos os mercados.
+    (c) => c.bet_type === "player" && (searching ? matchesName(c.selection, query) : c.market === market),
+  );
+  const leaderRows = (leaders.data ?? []).filter((r) => matchesName(r.player_name, query));
 
   return (
     <>
       <PageHeader eyebrow="Player Props" title="Mercados de jogadores" description="Média, forma recente e consistência por mercado. Clique num jogador para ver a projeção contra uma linha." />
+      <PlayerSearch value={query} onChange={setQuery} />
       <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Mercado">
         {MARKETS.map(([key, label]) => (
           <button key={key} role="radio" aria-checked={market === key} onClick={() => setMarket(key)}
@@ -50,11 +57,16 @@ function Props() {
       </div>
       {selected && <PlayerDetailPanel key={`${selected}-${market}`} playerId={Number(selected)} initialMarket={market} />}
       {todays.length > 0 && (
-        <Section title="Hoje neste mercado" hint={board.data?.data_status.odds_available ? "Com odds reais" : "Leituras sem odd"}>
+        <Section title={searching ? `Hoje para “${query.trim()}”` : "Hoje neste mercado"} hint={board.data?.data_status.odds_available ? "Com odds reais" : "Leituras sem odd"}>
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {todays.map((card) => <OpportunityCard key={card.id} card={card} compact />)}
           </div>
         </Section>
+      )}
+      {searching && board.data && todays.length === 0 && (
+        <p className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
+          Nenhuma recomendação hoje para “{query.trim()}”. O jogador pode não ter jogo ou linha hoje.
+        </p>
       )}
       <Section title="Líderes da temporada" hint="Mínimo de 5 jogos">
         {leaders.error && <ErrorState error={leaders.error} onRetry={leaders.reload} />}
@@ -70,7 +82,7 @@ function Props() {
                 </tr>
               </thead>
               <tbody>
-                {leaders.data.map((r) => (
+                {leaderRows.map((r) => (
                   <tr key={r.player_id} onClick={() => router.replace(`/props?player=${r.player_id}`)}
                     className={cn("cursor-pointer border-b border-border/60 last:border-0 hover:bg-accent/40", String(r.player_id) === selected && "bg-accent/60")}>
                     <td className="px-3 py-2 font-medium">{r.player_name}</td>

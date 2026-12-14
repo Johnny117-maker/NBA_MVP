@@ -4,7 +4,17 @@ import { AlertTriangle, ArrowRightLeft, RefreshCw, TrendingUp } from "lucide-rea
 import Link from "next/link";
 import { useMemo, useState } from "react";
 
-import { DataStatusBar, Disclaimer, EmptyState, ErrorState, LoadingGrid, PageHeader, Section } from "@/components/common";
+import {
+  DataStatusBar,
+  Disclaimer,
+  EmptyState,
+  ErrorState,
+  LoadingGrid,
+  matchesName,
+  PageHeader,
+  PlayerSearch,
+  Section,
+} from "@/components/common";
 import { GRADE_ORDER, GRADE_STYLE } from "@/components/grade";
 import { OpportunityCard } from "@/components/opportunity-card";
 import { api, type ApiError, type Board, type Card, type Grade, useApi } from "@/lib/api";
@@ -26,6 +36,7 @@ function CardGrid({ cards }: { cards: Card[] }) {
 export default function BettingPage() {
   const board = useApi<Board>("/api/board");
   const [market, setMarket] = useState("todos");
+  const [query, setQuery] = useState("");
   const [minGrade, setMinGrade] = useState<Grade>("Oportunidade moderada");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
@@ -37,14 +48,16 @@ export default function BettingPage() {
   }, [data]);
 
   const rank = (grade: Grade) => GRADE_ORDER.indexOf(grade);
+  // Com busca ativa, só ficam os cards de jogador cujo nome bate.
+  const byName = (c: Card) => !query.trim() || (c.bet_type === "player" && matchesName(c.selection, query));
   const filtered = (data?.cards ?? []).filter(
-    (c) => rank(c.grade) <= rank(minGrade) && (market === "todos" || c.market === market),
+    (c) => rank(c.grade) <= rank(minGrade) && (market === "todos" || c.market === market) && byName(c),
   );
   const valueCards = filtered.filter((c) => VALUE_GRADES.includes(c.grade));
   const playerCards = valueCards.filter((c) => c.bet_type === "player");
   const gameCards = valueCards.filter((c) => c.bet_type === "game");
-  const avoidCards = (data?.cards ?? []).filter((c) => c.grade === "Evitar aposta").slice(0, 6);
-  const readings = (data?.readings ?? []).filter((c) => market === "todos" || c.market === market);
+  const avoidCards = (data?.cards ?? []).filter((c) => c.grade === "Evitar aposta" && byName(c)).slice(0, 6);
+  const readings = (data?.readings ?? []).filter((c) => (market === "todos" || c.market === market) && byName(c));
   const potentialGames = [...(data?.games ?? [])]
     .filter((g) => g.open_for_bets)
     .sort((a, b) => b.opportunities - a.opportunities || (b.best_expected_value ?? -1) - (a.best_expected_value ?? -1));
@@ -96,6 +109,7 @@ export default function BettingPage() {
           <DataStatusBar status={data.data_status} />
 
           <div className="flex flex-wrap items-center gap-3">
+            <PlayerSearch value={query} onChange={setQuery} />
             <label className="text-sm">
               <span className="sr-only">Mercado</span>
               <select
@@ -143,8 +157,10 @@ export default function BettingPage() {
             {playerCards.length ? (
               <CardGrid cards={playerCards} />
             ) : (
-              <EmptyState title="Nenhuma prop com valor no filtro atual">
-                {data.data_status.odds_available
+              <EmptyState title={query.trim() ? `Nenhuma prop com valor para “${query.trim()}”` : "Nenhuma prop com valor no filtro atual"}>
+                {query.trim()
+                  ? "Veja as leituras estatísticas e as cotações para evitar mais abaixo."
+                  : data.data_status.odds_available
                   ? "As cotações de hoje não superam o erro do modelo. É o resultado mais comum, e o correto."
                   : "Sem odds reais não há como medir valor."}
               </EmptyState>
