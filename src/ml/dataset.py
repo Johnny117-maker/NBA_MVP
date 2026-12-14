@@ -16,8 +16,10 @@ import requests
 from ..history_sources import discover_releases, download_asset, select_assets
 from ..history_store import history_root
 from ..live_providers import team_code
+from ..live_types import EASTERN
 
 TAG = "espn_nba_player_boxscores"
+REPORT_TAG = "nba_stats_injury_report"  # versões do boletim oficial de lesões (variáveis de desfalques)
 # Temporada 2020-21: no walk-forward pareado (2026-12-13) ganhou de 2022-23 nos 4 mercados
 # (MAE pts −0,10%, ast −0,19%, pra −0,08%; reb neutro) e alonga o histórico dos atributos.
 # Começar em 2018-19 não ganha mais e dobra o tempo de treino.
@@ -45,9 +47,10 @@ COLUMNS = {
 
 
 def download_player_boxes(
-    db_path: str | Path, first_year: int = FIRST_YEAR, last_year: int | None = None
+    db_path: str | Path, first_year: int = FIRST_YEAR, last_year: int | None = None, tag: str = TAG
 ) -> dict:
-    """Baixa (ou confirma em cache) os arquivos de box score de jogadores das temporadas pedidas."""
+    """Baixa (ou confirma em cache) os arquivos do acervo `tag` (box scores de jogadores, por padrão)
+    das temporadas pedidas."""
     try:
         catalog = discover_releases(db_path)
     except (requests.RequestException, ValueError):
@@ -56,7 +59,7 @@ def download_player_boxes(
         if not cached.exists():
             raise
         catalog = json.loads(cached.read_text(encoding="utf-8"))
-    releases = [r for r in catalog if r.get("tag_name", r.get("tag")) == TAG]
+    releases = [r for r in catalog if r.get("tag_name", r.get("tag")) == tag]
     assets = select_assets(releases, first_year, last_year or 9999)
     result: dict = {"downloaded": 0, "cached": 0, "files": []}
     for asset in assets:
@@ -71,6 +74,11 @@ def _normalize(frame: pd.DataFrame) -> pd.DataFrame:
     out = frame[["game_id", "season", "season_type", *COLUMNS.values()]].copy()
     out["player_id"] = out["player_id"].astype("int64")
     out["game_date"] = pd.to_datetime(frame["game_date"]).dt.normalize()
+    # Início do jogo no horário do leste dos EUA, sem fuso: mesmo relógio do boletim oficial.
+    tipoff = pd.to_datetime(
+        frame.get("game_date_time", pd.Series(pd.NaT, index=frame.index)), utc=True, errors="coerce"
+    )
+    out["tipoff"] = tipoff.dt.tz_convert(EASTERN).dt.tz_localize(None).astype("datetime64[ns]")
     out["team"] = frame["team_abbreviation"].map(team_code)
     out["opponent"] = frame["opponent_team_abbreviation"].map(team_code)
     out["home"] = frame["home_away"].eq("home").astype(int)
@@ -101,3 +109,16 @@ def load_player_boxes(db_path: str | Path, first_year: int = FIRST_YEAR) -> pd.D
     frame["minutes"] = frame["minutes"].where(frame["played"], 0.0)
     frame.loc[~frame["played"], list(STATS) + ["pra"]] = np.nan
     return frame.reset_index(drop=True)
+
+
+def load_injury_reports(db_path: str | Path, first_year: int = FIRST_YEAR) -> pd.DataFrame:
+    """Versões históricas do boletim oficial (`REPORT_TAG`), no formato de `official_injuries.COLUMNS`."""
+    from ..official_injuries import COLUMNS, history_reports
+
+    folder = history_root(db_path) / REPORT_TAG
+    files = sorted(
+        f for f in folder.glob("injury_report_*.parquet") if int(f.stem.rsplit("_", 1)[1]) >= first_year
+    )
+    if not files:
+        return pd.DataFrame(columns=COLUMNS)
+    return history_reports(pd.concat([pd.read_parquet(f) for f in files], ignore_index=True))

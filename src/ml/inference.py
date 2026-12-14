@@ -23,7 +23,7 @@ import pandas as pd
 
 from ..betting.service import ML_STATE_PREFIX as STATE_PREFIX
 from ..entity_ids import normalized_name
-from ..live_types import LiveGame
+from ..live_types import EASTERN, LiveGame
 from . import calibration as cal
 from . import tracking
 from .features import build_features, production_features
@@ -71,9 +71,16 @@ def future_rows(boxes: pd.DataFrame, games: Iterable[LiveGame], day: date) -> pd
                         "minutes": np.nan,
                         "played": True,
                         "reason": "",
+                        "tipoff": _eastern(game.kickoff),
                     }
                 )
     return pd.DataFrame(rows)
+
+
+def _eastern(moment: str | None) -> pd.Timestamp:
+    """Horário UTC do placar → leste dos EUA sem fuso (o relógio do boletim oficial); NaT sem horário."""
+    stamp = pd.to_datetime(moment, utc=True, errors="coerce")
+    return pd.NaT if pd.isna(stamp) else stamp.tz_convert(EASTERN).tz_localize(None)
 
 
 def stale_teams(boxes: pd.DataFrame, history: pd.DataFrame, teams: Iterable[str], day: date) -> set[str]:
@@ -255,9 +262,11 @@ def project_day(
     registry_path: str | Path,
     markets: Iterable[str],
     predictions: pd.DataFrame | None = None,
+    injury_report: pd.DataFrame | None = None,
 ) -> dict:
     """Projeções do dia por (id NBA, mercado) e um relatório do que ficou de fora e por quê.
-    `predictions`: memória de previsões (`tracking.load_predictions`), para recalibrar nas linhas reais."""
+    `predictions`: memória de previsões (`tracking.load_predictions`), para recalibrar nas linhas reais.
+    `injury_report`: versões do boletim oficial (acervo + as baixadas hoje), para `REPORT_FEATURES`."""
     approved = {m: model for m in markets if (model := production_model(registry_path, m))}
     report: dict = {
         "day": day.isoformat(),
@@ -281,7 +290,8 @@ def project_day(
     if future.empty:
         return report
     frame, features = build_features(
-        pd.concat([boxes.loc[boxes["game_date"].lt(pd.Timestamp(day))], future], ignore_index=True)
+        pd.concat([boxes.loc[boxes["game_date"].lt(pd.Timestamp(day))], future], ignore_index=True),
+        injury_report,
     )
     features = production_features(features)
     upcoming = frame.loc[frame["game_id"].lt(0)]
@@ -363,8 +373,9 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
     from ..betting.markets import PROP_MARKETS
     from ..betting.service import load_context
     from ..live_store import connect_state, read_live_games, set_state
+    from ..official_injuries import fetch_latest, load_reports
     from . import ml_dir
-    from .dataset import download_player_boxes, load_player_boxes
+    from .dataset import REPORT_TAG, download_player_boxes, load_injury_reports, load_player_boxes
 
     registry_path = ml_dir() / "registry.sqlite"
     games = read_live_games(db_path, day.isoformat())
@@ -375,6 +386,25 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
         download_player_boxes(
             db_path, last_year=season
         )  # desde FIRST_YEAR; arquivos conferidos ficam em cache
+        try:
+            download_player_boxes(db_path, last_year=season, tag=REPORT_TAG)
+        except Exception:  # sem o acervo do boletim, as variáveis dele ficam vazias; o dia segue
+            logging.getLogger(__name__).warning("Acervo do boletim oficial indisponível", exc_info=True)
+    injury_report = None
+    if games:
+        # shortcut: às 07:00/12:00 BRT a última versão publicada é anterior ao corte (17:00 ET ou 1 h antes
+        # do jogo), então a projeção usa a que existe; para igualar o treino, rodar também no fim da tarde ET.
+        try:
+            if download:
+                fetch_latest(db_path)
+            stored = load_reports(db_path)
+            archive = load_injury_reports(db_path)
+            # A mesma versão pode estar nas duas fontes: vale a baixada aqui, sem somar duas vezes.
+            archive = archive.loc[~archive["report_datetime"].isin(stored["report_datetime"])]
+            parts = [f for f in (archive, stored) if not f.empty]
+            injury_report = pd.concat(parts, ignore_index=True) if parts else None
+        except Exception:  # boletim fora do ar ou ilegível: variáveis vazias, projeção segue
+            logging.getLogger(__name__).warning("Boletim oficial de lesões indisponível", exc_info=True)
     report = project_day(
         load_player_boxes(db_path),
         load_context(db_path)["history"],
@@ -383,6 +413,7 @@ def run_projections(db_path: str | Path, day: date, download: bool = True) -> di
         registry_path,
         PROP_MARKETS,
         tracking.load_predictions(tracking.database_predictions_path(db_path)) if games else None,
+        injury_report,
     )
     set_state(db_path, STATE_PREFIX + day.isoformat(), report)
     with connect_state(db_path) as connection:  # ~1 MB por dia: só o dia atual é útil ao board

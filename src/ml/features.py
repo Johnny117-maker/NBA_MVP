@@ -5,6 +5,9 @@ somas acumuladas deslocadas uma posição. Ausências contam apenas motivos conh
 (lesão, doença, fora do time); "decisão do técnico" não é conhecida antes e fica de fora.
 
 Sem linhas nem odds históricas, nenhuma variável de mercado entra no treino (só prospectivamente).
+
+Desfalques anunciados vêm do boletim oficial da NBA, só com a versão publicada antes do corte
+(`report_cutoff`); sem boletim, as variáveis ficam vazias (NaN) e os modelos as tratam como ausentes.
 """
 
 from __future__ import annotations
@@ -12,6 +15,9 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from ..entity_ids import normalized_name
+from ..live_providers import team_code
+from ..official_injuries import NOT_SUBMITTED
 from .dataset import STATS
 
 TARGETS = (*STATS, "pra")
@@ -21,6 +27,9 @@ ROTATION_MINUTES = 15.0
 # previsões horas antes; por isso ficam fora do conjunto de produção. Medido no walk-forward de PTS:
 # respondem por ~1/3 do ganho do gradient boosting, que continua positivo sem elas.
 LATE_FEATURES = frozenset({"starter", "team_missing_minutes"})
+# Do boletim oficial, antes do corte: entram em produção (validado em walk-forward pareado, 2026-12-13:
+# MAE menor nos 4 mercados e o viés de +0,84 pt com >20 min de desfalques caiu para +0,03).
+REPORT_FEATURES = ("team_new_out_minutes", "team_out_minutes_report", "own_questionable", "own_probable")
 
 
 def production_features(features: list[str]) -> list[str]:
@@ -109,6 +118,131 @@ def _missing_minutes(boxes: pd.DataFrame) -> pd.Series:
     return absent.groupby(["game_id", "team"])["minutes_before"].sum()
 
 
+def report_cutoff(game_date: pd.Series, tipoff: pd.Series) -> pd.Series:
+    """Última hora (leste dos EUA) de boletim aceita: 17:00 do dia do jogo ou 1 h antes do início, o que
+    vier antes; sem horário de início, 17:00. A versão usada é a última publicada antes disso."""
+    return pd.concat([game_date + pd.Timedelta(hours=17), tipoff - pd.Timedelta(hours=1)], axis=1).min(axis=1)
+
+
+def _report_name(name: str) -> str:
+    last, _, first = str(name).partition(",")  # "Murphy III, Trey" (ou "MurphyIII,Trey" no PDF)
+    return normalized_name(f"{first} {last}")
+
+
+def report_features(boxes: pd.DataFrame, report: pd.DataFrame | None) -> pd.DataFrame:
+    """Desfalques do boletim oficial por (game_id, player_id) de quem jogou, com `REPORT_FEATURES`.
+
+    - team_out_minutes_report: minutos recentes (média dos últimos 10 jogos antes da data) dos colegas
+      Out/Doubtful na versão do corte;
+    - team_new_out_minutes: o mesmo, só dos que jogaram o jogo anterior do time (desfalque novo);
+    - own_questionable (Questionable/Doubtful) e own_probable: status do próprio jogador.
+    NaN quando o time não tem versão antes do corte ou ela diz "NOT YET SUBMITTED". Nome do boletim
+    ("Sobrenome, Nome") liga por nome normalizado + time; só o nome, quando único na temporada.
+    """
+    out = boxes.loc[boxes["played"], ["game_id", "player_id"]].drop_duplicates().copy()
+    for name in REPORT_FEATURES:
+        out[name] = np.nan
+    if report is None or report.empty:
+        return out
+    tipoff = boxes["tipoff"] if "tipoff" in boxes else pd.Series(pd.NaT, index=boxes.index)
+    games = (
+        boxes.assign(tipoff=pd.to_datetime(tipoff))
+        .groupby(["game_id", "team"], as_index=False)
+        .agg(game_date=("game_date", "first"), tipoff=("tipoff", "first"), season=("season", "first"))
+        .sort_values(["team", "game_date", "game_id"])
+    )
+    games["prev_game"] = games.groupby("team")["game_id"].shift(1)
+    games["game_date"] = games["game_date"].astype("datetime64[ns]")
+    games["cutoff"] = report_cutoff(games["game_date"], games["tipoff"]).astype("datetime64[ns]")
+    report = report.assign(
+        report_datetime=pd.to_datetime(report["report_datetime"]).astype("datetime64[ns]"),
+        game_date=pd.to_datetime(report["game_date"]).astype("datetime64[ns]"),
+    )
+    # Versão existe para os dois times do confronto, mesmo sem linha de um deles.
+    matchup = report["matchup"].fillna("").str.partition("@")
+    versions = pd.concat(
+        [report[["game_date", "report_datetime"]].assign(team=matchup[i].map(team_code)) for i in (0, 2)]
+    ).drop_duplicates()
+    chosen = pd.merge_asof(
+        games.sort_values("cutoff"),
+        versions.sort_values("report_datetime"),
+        left_on="cutoff",
+        right_on="report_datetime",
+        by=["game_date", "team"],
+        allow_exact_matches=False,
+    )
+    found = chosen["report_datetime"].notna()
+    # Invariante contra vazamento: só versões publicadas antes do corte, e o corte antes do jogo.
+    assert (chosen.loc[found, "report_datetime"] < chosen.loc[found, "cutoff"]).all()
+    assert not (chosen["cutoff"] >= chosen["tipoff"]).any()
+    pending = report.loc[report["status"].eq(NOT_SUBMITTED), ["game_date", "team", "report_datetime"]]
+    chosen = chosen.merge(
+        pending.drop_duplicates().assign(pending=True),
+        on=["game_date", "team", "report_datetime"],
+        how="left",
+    )
+    known = chosen.loc[found & chosen["pending"].isna()]
+
+    ids = boxes[["player_id", "player_name", "team", "season"]].drop_duplicates()
+    ids = ids.assign(name=ids["player_name"].astype(str).map(normalized_name))
+    by_team = ids.groupby(["name", "team"])["player_id"].agg(["nunique", "first"])
+    by_name = ids.groupby(["name", "season"])["player_id"].agg(["nunique", "first"])
+    rows = report.loc[report["player"].notna() & report["status"].ne(NOT_SUBMITTED)]
+    rows = rows.merge(
+        known[["game_id", "team", "game_date", "season", "report_datetime", "prev_game"]],
+        on=["game_date", "team", "report_datetime"],
+    )
+    rows = rows.assign(name=rows["player"].map(_report_name))
+    team_key = pd.MultiIndex.from_frame(rows[["name", "team"]])
+    name_key = pd.MultiIndex.from_frame(rows[["name", "season"]])
+    pid = by_team["first"].where(by_team["nunique"].eq(1)).reindex(team_key).to_numpy()
+    fallback = by_name["first"].where(by_name["nunique"].eq(1)).reindex(name_key).to_numpy()
+    rows = rows.assign(player_id=np.where(pd.isna(pid), fallback, pid))
+    rows = rows.dropna(subset=["player_id"]).astype({"player_id": "int64"})
+    rows = rows.drop_duplicates(["game_id", "team", "player_id"], keep="last")
+
+    # Minutos recentes: média dos últimos 10 jogos disputados em datas anteriores à do jogo.
+    played = boxes.loc[boxes["played"] & boxes["minutes"].notna(), ["player_id", "game_date", "minutes"]]
+    played = played.astype({"game_date": "datetime64[ns]"}).sort_values(["player_id", "game_date"])
+    played["m10"] = (
+        played.groupby("player_id")["minutes"]
+        .rolling(10, min_periods=1)
+        .mean()
+        .reset_index(level=0, drop=True)
+    )
+    played = played.drop_duplicates(["player_id", "game_date"], keep="last")
+    rows = pd.merge_asof(
+        rows.sort_values("game_date"),
+        played[["player_id", "game_date", "m10"]].sort_values("game_date"),
+        on="game_date",
+        by="player_id",
+        allow_exact_matches=False,
+    ).fillna({"m10": 0.0})
+    previous = boxes.loc[boxes["played"], ["game_id", "team", "player_id"]].drop_duplicates()
+    previous = previous.rename(columns={"game_id": "prev_game"}).astype({"prev_game": float})
+    rows = rows.astype({"prev_game": float}).merge(
+        previous.assign(prev_played=True), on=["prev_game", "team", "player_id"], how="left"
+    )
+    absent = rows["status"].isin(["Out", "Doubtful"])
+    rows["out_min"] = rows["m10"].where(absent, 0.0)
+    rows["new_out_min"] = rows["m10"].where(absent & rows["prev_played"].eq(True), 0.0)
+    team = rows.groupby(["game_id", "team"])[["out_min", "new_out_min"]].sum()
+    team = known[["game_id", "team"]].merge(team, on=["game_id", "team"], how="left").fillna(0.0)
+    team = team.rename(columns={"out_min": "team_out_minutes_report", "new_out_min": "team_new_out_minutes"})
+    own = rows.assign(
+        own_questionable=rows["status"].isin(["Questionable", "Doubtful"]).astype(float),
+        own_probable=rows["status"].eq("Probable").astype(float),
+    )[["game_id", "player_id", "own_questionable", "own_probable"]]
+    keyed = boxes.loc[boxes["played"], ["game_id", "team", "player_id"]].drop_duplicates()
+    result = keyed.merge(team, on=["game_id", "team"], how="left").merge(
+        own, on=["game_id", "player_id"], how="left"
+    )
+    has_report = result["team_new_out_minutes"].notna()
+    for name in ("own_questionable", "own_probable"):
+        result[name] = result[name].fillna(0.0).where(has_report)  # fora do boletim = sem status
+    return result[["game_id", "player_id", *REPORT_FEATURES]].drop_duplicates(["game_id", "player_id"])
+
+
 def current_method(frame: pd.DataFrame, stat: str) -> pd.DataFrame:
     """Reprodução vetorizada de `markets.player_market_prior` (o método em produção).
 
@@ -163,8 +297,9 @@ def current_method(frame: pd.DataFrame, stat: str) -> pd.DataFrame:
     return out
 
 
-def build_features(boxes: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
-    """Linhas de jogos disputados com variáveis pré-jogo, alvos e o método atual por mercado."""
+def build_features(boxes: pd.DataFrame, report: pd.DataFrame | None = None) -> tuple[pd.DataFrame, list[str]]:
+    """Linhas de jogos disputados com variáveis pré-jogo, alvos e o método atual por mercado.
+    `report`: versões do boletim oficial (`official_injuries.COLUMNS`); sem ele, `REPORT_FEATURES` = NaN."""
     boxes = boxes.copy()
     boxes["reason_coach"] = False
     if "reason" in boxes:
@@ -277,6 +412,9 @@ def build_features(boxes: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
         "team_missing_minutes",
         pd.Series(missing.reindex(keys_missing).fillna(0).to_numpy(), index=frame.index),
     )
+    frame = frame.merge(report_features(boxes, report), on=["game_id", "player_id"], how="left")
+    for name in REPORT_FEATURES:
+        add(name, frame[name])
 
     opponent = teams[
         [

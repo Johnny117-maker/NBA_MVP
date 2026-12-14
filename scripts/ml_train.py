@@ -16,7 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.logging_setup import configure_logging  # noqa: E402
 from src.ml import ml_dir  # noqa: E402
-from src.ml.dataset import download_player_boxes, load_player_boxes  # noqa: E402
+from src.ml.dataset import (  # noqa: E402
+    REPORT_TAG,
+    download_player_boxes,
+    load_injury_reports,
+    load_player_boxes,
+)
 from src.ml.features import build_features, production_features  # noqa: E402
 from src.ml.models import LEARNERS  # noqa: E402
 from src.ml.walkforward import MARKETS, default_folds, run_market  # noqa: E402
@@ -33,8 +38,9 @@ def main() -> None:
     started = time.time()
     if not args.no_download:
         print(download_player_boxes(DEFAULT_DB_PATH), flush=True)
+        print(download_player_boxes(DEFAULT_DB_PATH, tag=REPORT_TAG), flush=True)
     boxes = load_player_boxes(DEFAULT_DB_PATH)
-    frame, features = build_features(boxes)
+    frame, features = build_features(boxes, load_injury_reports(DEFAULT_DB_PATH))
     features = production_features(features)
     folds = default_folds(frame["game_date"].max())
     out_dir = ml_dir()
@@ -55,7 +61,7 @@ def main() -> None:
     payload = {
         "created_at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"),
         "data": {
-            "source": "ESPN via sportsdataverse (box scores de jogadores)",
+            "source": "ESPN via sportsdataverse (box scores de jogadores) + boletim oficial da NBA",
             "rows": int(len(frame)),
             "first_day": frame["game_date"].min().date().isoformat(),
             "last_day": frame["game_date"].max().date().isoformat(),

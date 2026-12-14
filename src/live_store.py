@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS sync_lease (id INTEGER PRIMARY KEY, owner TEXT, expir
 CREATE TABLE IF NOT EXISTS injury_log (observed_at TEXT NOT NULL, athlete_id TEXT, player TEXT, team TEXT,
  status TEXT, injury TEXT, note TEXT);
 CREATE INDEX IF NOT EXISTS injury_log_athlete ON injury_log(team, athlete_id);
+CREATE TABLE IF NOT EXISTS official_injury_report (report_datetime TEXT NOT NULL, game_date TEXT NOT NULL,
+ matchup TEXT, team TEXT, player TEXT, status TEXT);
+CREATE INDEX IF NOT EXISTS official_injury_report_day ON official_injury_report(game_date, report_datetime);
 """
 
 

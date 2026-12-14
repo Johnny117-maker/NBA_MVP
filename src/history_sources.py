@@ -58,6 +58,7 @@ TAGS = {
     "espn_nba_player_season_stats",
     "espn_nba_team_season_stats",
     "espn_nba_game_rosters",
+    "nba_stats_injury_report",
 }
 CORE = {
     "espn_nba_team_boxscores",
@@ -76,6 +77,7 @@ class PublicAsset:
     source_url: str
     updated_at: str
     size: int
+    digest: str = ""  # "sha256:<hex>" do catálogo, quando o GitHub informa
 
 
 def select_assets(
@@ -100,7 +102,15 @@ def select_assets(
             url = file.get("browser_download_url", file.get("url", ""))
             if url != f"{BASE}/{tag}/{name}" or not 0 < int(file.get("size", 0)) <= 150_000_000:
                 continue
-            asset = PublicAsset(tag, name, int(match[1]), url, file.get("updated_at", ""), int(file["size"]))
+            asset = PublicAsset(
+                tag,
+                name,
+                int(match[1]),
+                url,
+                file.get("updated_at", ""),
+                int(file["size"]),
+                file.get("digest") or "",
+            )
             result[tag, name] = asset
     return sorted(result.values(), key=lambda asset: (-asset.year, asset.tag, asset.name))
 
@@ -113,6 +123,7 @@ def discover_releases(db_path: str | Path, *, refresh: bool = False) -> list[dic
         return json.loads(cached.read_text(encoding="utf-8"))
     releases: list[dict] = []
     for page in range(1, 9):
+
         def fetch_page(page: int = page) -> requests.Response:
             reply = requests.get(CATALOG_URL, params={"per_page": 100, "page": page}, timeout=(5, 30))
             if reply.status_code in TRANSIENT_STATUS:
@@ -160,6 +171,7 @@ def download_asset(db_path: str | Path, asset: PublicAsset) -> dict:
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_suffix("." + uuid.uuid4().hex + ".tmp")
     try:
+
         def stream_asset() -> tuple[Any, int]:
             """Baixa o arquivo inteiro; uma queda no meio recomeça do zero na próxima tentativa."""
             hasher, total = hashlib.sha256(), 0
@@ -183,6 +195,8 @@ def download_asset(db_path: str | Path, asset: PublicAsset) -> dict:
             raise
         if size != asset.size:
             raise ValueError("Tamanho do download diverge do catálogo público.")
+        if asset.digest and asset.digest != "sha256:" + digest.hexdigest():
+            raise ValueError("SHA-256 do download diverge do catálogo público.")
         metadata = pq.ParquetFile(temporary).metadata
         # Só substitui a versão anterior após validar tamanho e formato.
         temporary.replace(target)
