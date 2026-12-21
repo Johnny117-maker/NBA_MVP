@@ -1,0 +1,35 @@
+"""Janela da consulta automática diária de odds (sem rede: só a regra de horário)."""
+
+from __future__ import annotations
+
+import importlib.util
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+spec = importlib.util.spec_from_file_location(
+    "refresh_odds_daily", Path(__file__).resolve().parents[1] / "scripts" / "refresh_odds_daily.py"
+)
+assert spec and spec.loader
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+NOW = datetime(2026, 12, 21, 22, 15, tzinfo=UTC)  # 17:15 ET
+
+
+def game(kickoff, state="pre"):
+    return SimpleNamespace(state=state, kickoff=kickoff)
+
+
+def test_consulta_dentro_da_janela_e_so_uma_vez():
+    games = [game("2026-12-22T00:00:00Z"), game("2026-12-22T03:00:00Z")]
+    assert module.should_fetch(games, NOW, done=False) is None
+    assert module.should_fetch(games, NOW, done=True) == "já consultado hoje"
+
+
+def test_nao_consulta_cedo_nem_sem_jogo_aberto():
+    assert "fora da janela" in module.should_fetch([game("2026-12-22T03:00:00Z")], NOW, done=False)
+    started = [game("2026-12-21T20:00:00Z"), game("2026-12-21T23:00:00Z", state="live")]
+    assert module.should_fetch(started, NOW, done=False) == "nenhum jogo aberto hoje"
+    # Jogo da tarde já começou: vale o próximo ainda aberto.
+    assert module.should_fetch(started + [game("2026-12-22T00:30:00Z")], NOW, done=False) is None

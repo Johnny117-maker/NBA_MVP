@@ -12,6 +12,8 @@ if not exist ".venv\Scripts\python.exe" (
 echo ===== %date% %time% ===== >> "data\atualizacao_diaria.log"
 ".venv\Scripts\python.exe" scripts\update_daily.py >> "data\atualizacao_diaria.log" 2>&1
 set "UPDATE_CODE=%ERRORLEVEL%"
+rem Odds reais uma vez por dia, perto do primeiro jogo (gasta creditos da The Odds API).
+".venv\Scripts\python.exe" scripts\refresh_odds_daily.py >> "data\atualizacao_diaria.log" 2>&1
 rem Backup diario dos bancos que nao se reconstroem (apostas, previsoes, modelos, analises).
 ".venv\Scripts\python.exe" scripts\backup_data.py >> "data\atualizacao_diaria.log" 2>&1
 exit /b %UPDATE_CODE%
