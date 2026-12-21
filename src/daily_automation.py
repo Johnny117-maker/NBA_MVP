@@ -12,7 +12,16 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from .analysis_archive import create_daily_snapshots, read_snapshots, resolve_snapshots, snapshot_html
+from .analysis_archive import (
+    FINAL_PHASE,
+    INITIAL_PHASE,
+    create_daily_snapshots,
+    read_snapshots,
+    resolve_snapshots,
+    snapshot_file_stem,
+    snapshot_html,
+    snapshot_key,
+)
 from .data_quality import bulletin_quality, bulletin_usable
 from .injuries import injury_snapshot, refresh_injuries
 from .live_store import read_live_games
@@ -29,6 +38,10 @@ SEED_NAME = "NBAAnalyticsLab-prediction-seed.zip"
 # de manhã, logo na primeira execução do dia, usava um histórico que ainda não tinha
 # os resultados da noite anterior, e a captura nunca é substituída depois.
 CAPTURE_WINDOW_HOURS = 6
+# Captura final, com o boletim de lesões mais recente: o workflow roda a cada 15 min no horário
+# dos jogos, então ela cai entre ~25 e 40 min antes do início quando o agendamento é pontual.
+# Se o GitHub atrasar a execução e a janela passar, vale a captura inicial.
+FINAL_CAPTURE_MINUTES = 40
 
 
 def bootstrap_seed(db_path: Path, client: GitHubArchive) -> None:
@@ -123,39 +136,59 @@ def generate_daily_archive(db_path: Path, client: GitHubArchive, output: Path) -
         for game in upcoming
         if game.key not in pending_keys
     ]
-    generated = 0
-    if pending and bulletin_usable(availability):
+    final_existing = {item["game_key"] for item in read_snapshots(db_path, day, phase=FINAL_PHASE)}
+    final_window = pd.Timedelta(FINAL_CAPTURE_MINUTES, unit="m")
+    final_pending = [
+        game
+        for game in games
+        if game.state == "pre"
+        and game.kickoff
+        and moment < pd.Timestamp(game.kickoff) <= moment + final_window
+        and snapshot_key(game.key, FINAL_PHASE) not in final_existing
+    ]
+    generated = final_generated = 0
+    if (pending or final_pending) and bulletin_usable(availability):
         history = load_research_history(db_path, day)
         if not history.empty:
             try:
                 model = ensure_props_bundle(history, db_path.parent.parent / "models" / "props")
             except (ImportError, ValueError):
                 model = None
-            try:
-                teams = daily_team_picks(db_path, pending, moment.astimezone(EASTERN).date())
-            except ValueError:
-                teams = {}
-                errors.append("Histórico insuficiente para projetar vencedores e placares.")
-            generated = create_daily_snapshots(
-                db_path,
-                pending,
-                history,
-                model,
-                players_per_team=None,
-                team_picks=teams,
-                include_other_phases=True,
-                capture_context={
-                    "engine": "GitHub Actions",
-                    "run_url": os.environ.get("NBA_AUTOMATION_RUN_URL", ""),
-                    "source_commit": os.environ.get("GITHUB_SHA", ""),
-                    "injury_source": availability.get("source"),
-                    "injury_reference": availability.get("source_as_of"),
-                    "injury_stale": availability.get("stale"),
-                },
-            )
-    elif pending:
+            context = {
+                "engine": "GitHub Actions",
+                "run_url": os.environ.get("NBA_AUTOMATION_RUN_URL", ""),
+                "source_commit": os.environ.get("GITHUB_SHA", ""),
+                "injury_source": availability.get("source"),
+                "injury_reference": availability.get("source_as_of"),
+                "injury_stale": availability.get("stale"),
+            }
+            for phase, batch in ((INITIAL_PHASE, pending), (FINAL_PHASE, final_pending)):
+                if not batch:
+                    continue
+                try:
+                    teams = daily_team_picks(db_path, batch, moment.astimezone(EASTERN).date())
+                except ValueError:
+                    teams = {}
+                    errors.append("Histórico insuficiente para projetar vencedores e placares.")
+                added = create_daily_snapshots(
+                    db_path,
+                    batch,
+                    history,
+                    model,
+                    players_per_team=None,
+                    team_picks=teams,
+                    include_other_phases=True,
+                    capture_context=context,
+                    phase=phase,
+                )
+                if phase == INITIAL_PHASE:
+                    generated = added
+                else:
+                    final_generated = added
+    elif pending or final_pending:
         errors.append("Nenhum boletim de lesões válido foi recebido; palpites individuais não gerados.")
     snapshots = read_snapshots(db_path, day)
+    finals = read_snapshots(db_path, day, phase=FINAL_PHASE)
     captured = {snapshot["game_key"] for snapshot in snapshots}
     missing = [
         dict(
@@ -175,6 +208,8 @@ def generate_daily_archive(db_path: Path, client: GitHubArchive, output: Path) -
         games_found=len(games),
         games_saved=len(snapshots),
         players_saved=sum(len(snapshot["players"]) for snapshot in snapshots),
+        final_generated=final_generated,
+        final_saved=len(finals),
         missing=missing,
         waiting=waiting,
         history_end=_history_end(db_path),
@@ -191,7 +226,7 @@ def generate_daily_archive(db_path: Path, client: GitHubArchive, output: Path) -
     )
     if not games and not sync.get("live_available") and sync.get("errors"):
         report["status"] = "source_unavailable"
-    publication = publish_day(client, day, snapshots, report)
+    publication = publish_day(client, day, snapshots + finals, report)
     report["publication"] = publication
     try:
         report["result_publication"] = publish_results(client, db_path)
@@ -199,8 +234,8 @@ def generate_daily_archive(db_path: Path, client: GitHubArchive, output: Path) -
         report["errors"].append(str(error))
     output.mkdir(parents=True, exist_ok=True)
     (output / "report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    for snapshot in snapshots:
-        (output / f"{snapshot['away']}_at_{snapshot['home']}.html").write_text(
+    for snapshot in snapshots + finals:
+        (output / f"{snapshot_file_stem(snapshot)}.html").write_text(
             snapshot_html(snapshot), encoding="utf-8"
         )
     return report

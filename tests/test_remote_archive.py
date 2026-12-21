@@ -102,7 +102,11 @@ def test_bad_hash_and_postgame_capture_are_rejected(tmp_path):
     assert not read_snapshots(path)
 
 
-def test_publication_is_atomic_and_never_overwrites_first_prediction():
+def test_publication_is_atomic_and_never_overwrites_first_prediction(monkeypatch):
+    from datetime import timedelta
+
+    from src.live_types import utc_now
+
     repository = Repository()
     first = payload()
     publish_day(repository, first["day"], [first], {"status": "complete"})
@@ -110,10 +114,30 @@ def test_publication_is_atomic_and_never_overwrites_first_prediction():
     stored = repository.read_json(path)
     changed = payload()
     changed["players"][0]["stats"]["pts"]["projected"] = 99
+    # Sem captura nova e com relatório recente, não há commit.
+    assert publish_day(repository, first["day"], [changed], {"status": "complete"})["skipped"]
+    assert not [call for call in repository.calls if call[0] == "PATCH"]
+    later = utc_now() + timedelta(hours=2)
+    monkeypatch.setattr("src.remote_archive.utc_now", lambda: later)
     publish_day(repository, first["day"], [changed], {"status": "complete"})
     assert repository.read_json(path) == stored
     assert repository.read_json(INDEX)["days"][first["day"]]["games"] == 1
     assert len([call for call in repository.calls if call[0] == "PATCH"]) == 1
+
+
+def test_final_capture_is_published_beside_the_frozen_initial_one():
+    repository = Repository()
+    first = payload()
+    final = payload()
+    final.update(game_key=first["game_key"] + ":final", phase="final")
+    final["players"][0]["stats"]["pts"]["projected"] = 99
+    publish_day(repository, first["day"], [first, final], {"status": "complete"})
+    initial = repository.read_json("archive/days/2026-10-29/NYK_at_BOS.json")
+    late = repository.read_json("archive/days/2026-10-29/NYK_at_BOS_final.json")
+    assert initial["payload"]["players"][0]["stats"]["pts"]["projected"] != 99
+    assert late["payload"]["players"][0]["stats"]["pts"]["projected"] == 99
+    summary = repository.read_json(INDEX)["days"][first["day"]]
+    assert (summary["games"], summary["final_captures"]) == (1, 1)
 
 
 def test_sync_is_idempotent_and_verifies_manifest_and_file_hashes(tmp_path):

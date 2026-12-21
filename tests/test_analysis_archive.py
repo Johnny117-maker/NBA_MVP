@@ -17,6 +17,7 @@ from src.analysis_archive import (
     highlighted_players,
     read_snapshots,
     resolve_snapshots,
+    snapshot_file_stem,
     snapshot_html,
     snapshot_table,
 )
@@ -108,6 +109,25 @@ def test_automatic_scope_records_all_eligible_players_and_excludes_injuries(tmp_
     assert len(snapshot["players"]) == 19
     assert "Test Player 1" not in {player["name"] for player in snapshot["players"]}
     assert snapshot["selection_scope"] == "Todos os elegíveis"
+
+
+def test_final_capture_is_separate_and_the_initial_one_stays_frozen(tmp_path, research_history):
+    path = tmp_path / "nba.db"
+    init_db(path)
+    assert create_daily_snapshots(path, [pregame()], research_history, now=CAPTURE) == 1
+    initial = read_snapshots(path)
+    late = datetime(2026, 10, 28, 23, 0, tzinfo=UTC)  # 30 min antes do início
+    assert create_daily_snapshots(path, [pregame()], research_history, now=late, phase="final") == 1
+    assert create_daily_snapshots(path, [pregame()], research_history, now=late, phase="final") == 0
+    assert read_snapshots(path) == initial  # leitura padrão: só a inicial, inalterada
+    final = read_snapshots(path, phase="final")[0]
+    assert final["game_key"] == pregame().key + ":final"
+    assert final["base_game_key"] == pregame().key
+    assert final["captured_at"] > initial[0]["captured_at"]
+    assert len(read_snapshots(path, phase="all")) == 2
+    assert snapshot_file_stem(final) == "NYK_at_BOS_final"
+    assert snapshot_file_stem(initial[0]) == "NYK_at_BOS"
+    assert "captura final" in snapshot_html(final)
 
 
 def test_players_who_missed_two_team_games_are_blocked_but_calendar_gaps_are_not(research_history):

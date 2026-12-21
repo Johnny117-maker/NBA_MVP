@@ -19,6 +19,25 @@ O modelo usa apenas jogos anteriores ao dia NBA (ET). A captura é conferida
 novamente depois do cálculo para impedir gravação após o início. Uma rodada
 perdida não é reconstruída posteriormente como se fosse uma previsão original.
 
+## Captura final (perto do início)
+
+Além da captura inicial (até 6 h antes), o workflow roda a cada 15 min das 16:00 às
+03:59 UTC e grava uma **captura final** quando faltam até 40 min para o jogo
+(`FINAL_CAPTURE_MINUTES` em `src/daily_automation.py`). Ela usa o boletim de lesões
+mais recente, então quem foi vetado na última hora sai da lista.
+
+- A captura inicial continua congelada; a final é outra fotografia, com
+  `game_key` terminado em `:final`, `phase: "final"` e arquivo `VISITANTE_at_MANDANTE_final.json`.
+- `read_snapshots` devolve só as capturas iniciais por padrão. Interface, aprendizado
+  por feedback e métricas seguem usando a inicial; a final é apurada e publicada.
+- Se o GitHub atrasar a execução e a janela passar, vale a captura inicial.
+- Titulares confirmados não entram: a NBA bloqueia os servidores do GitHub (HTTP 403)
+  e a ESPN só publica a escalação depois do início.
+- Redistribuir os minutos dos vetados entre os companheiros foi testado e não melhorou
+  o erro de PTS (4,903 → 4,900, mesmo sabendo quem ficou fora), por isso não foi adotado.
+- Sem captura nova, o manifesto do dia só é republicado a cada ~2 h, evitando commits
+  vazios na branch do arquivo.
+
 ## Armazenamento e auditoria
 
 O repositório permanece **privado**. A branch `codex/daily-archive` armazena:

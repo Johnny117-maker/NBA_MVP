@@ -53,6 +53,21 @@ CREATE TABLE IF NOT EXISTS external_metrics (
 """
 
 
+INITIAL_PHASE = "initial"
+# Segunda captura perto do início, com o boletim de lesões mais recente; a inicial segue congelada.
+FINAL_PHASE = "final"
+
+
+def snapshot_key(game_key: str, phase: str = INITIAL_PHASE) -> str:
+    return game_key if phase == INITIAL_PHASE else f"{game_key}:{phase}"
+
+
+def snapshot_file_stem(snapshot: dict) -> str:
+    """Nome de arquivo do jogo; a captura final ganha sufixo para não sobrepor a inicial."""
+    stem = f"{snapshot['away']}_at_{snapshot['home']}"
+    return stem if snapshot.get("phase", INITIAL_PHASE) == INITIAL_PHASE else f"{stem}_{snapshot['phase']}"
+
+
 def archive_path(path: str | Path) -> Path:
     path = Path(path)
     return path.with_name(path.stem + "_analysis.sqlite")
@@ -118,10 +133,18 @@ def read_snapshots(
     for_resolution: bool = False,
     limit: int | None = None,
     origin: str = "preferred",
+    phase: str = INITIAL_PHASE,
 ) -> list[dict]:
+    """Capturas gravadas; por padrão só a inicial de cada jogo (`phase="all"` inclui a final)."""
     if not archive_path(path).exists():
         return []
     conditions, parameters = [], []
+    if phase not in {INITIAL_PHASE, FINAL_PHASE, "all"}:
+        raise ValueError("Fase de captura inválida.")
+    if phase != "all":
+        # Capturas anteriores à fase final não têm o campo e são iniciais.
+        conditions.append("COALESCE(json_extract(payload,'$.phase'),?)=?")
+        parameters.extend([INITIAL_PHASE, phase])
     if day:
         conditions.append("day=?")
         parameters.append(day)
@@ -286,17 +309,18 @@ def create_daily_snapshots(
     team_picks: dict | None = None,
     capture_context: dict | None = None,
     include_other_phases: bool = False,
+    phase: str = INITIAL_PHASE,
 ) -> int:
     moment = now or utc_now()
     selected_day = moment.astimezone(EASTERN).date().isoformat()
-    existing = {row["game_key"] for row in read_snapshots(path, selected_day)}
+    existing = {row["game_key"] for row in read_snapshots(path, selected_day, phase=phase)}
     history = history.loc[history["game_date"].lt(pd.Timestamp(selected_day))].copy()
     eligible = [
         g
         for g in games
         if (g.regular_season or include_other_phases)
         and g.state == "pre"
-        and g.key not in existing
+        and snapshot_key(g.key, phase) not in existing
         and g.kickoff
         and pd.Timestamp(g.kickoff) > pd.Timestamp(moment)
         and g.day == moment.astimezone(EASTERN).date().isoformat()
@@ -345,7 +369,9 @@ def create_daily_snapshots(
             continue
         payload = {
             "schema_version": 1,
-            "game_key": game.key,
+            "game_key": snapshot_key(game.key, phase),
+            "base_game_key": game.key,
+            "phase": phase,
             "day": game.day,
             "season": game.season,
             "home": game.home,
@@ -378,7 +404,7 @@ def create_daily_snapshots(
 
 
 def resolve_snapshots(path: str | Path, *, allow_remote_corrections: bool = False) -> int:
-    snapshots = read_snapshots(path, for_resolution=True, limit=200, origin="all")
+    snapshots = read_snapshots(path, for_resolution=True, limit=200, origin="all", phase="all")
     if not snapshots or not Path(path).exists():
         return 0
     added = 0
@@ -546,7 +572,8 @@ def snapshot_html(snapshot: dict) -> str:
         "<style>body{font:16px system-ui;margin:40px;color:#152538}table{border-collapse:collapse;"
         "width:100%}td,th{padding:12px;text-align:left;border-bottom:1px solid #ccd3dd}"
         "small{color:#536477}p{line-height:1.5}@media print{body{margin:12mm}}</style>"
-        f"<h1>{escape(snapshot['away'])} @ {escape(snapshot['home'])}</h1>"
+        f"<h1>{escape(snapshot['away'])} @ {escape(snapshot['home'])}"
+        f"{' — captura final' if snapshot.get('phase') == FINAL_PHASE else ''}</h1>"
         f"<p>Dia NBA: {escape(snapshot['day'])}<br>Registrado antes da partida: "
         f"{stamp:%d/%m/%Y %H:%M:%S} "
         "(Brasília)<br>Faixa preditiva P10–P90; participação dos atletas não confirmada.</p>"

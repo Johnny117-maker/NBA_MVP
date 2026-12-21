@@ -30,7 +30,11 @@ def _payload(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))["payload"]
 
 
-def load_props(archive: Path) -> pd.DataFrame:
+def _phase(payload: dict) -> str:
+    return payload.get("phase", "initial")
+
+
+def load_props(archive: Path, phase: str = "initial") -> pd.DataFrame:
     actual = {}
     for path in archive.glob("results/*/*.json"):
         payload = _payload(path)
@@ -45,6 +49,8 @@ def load_props(archive: Path) -> pd.DataFrame:
         if path.name == "manifest.json":
             continue
         payload = _payload(path)
+        if _phase(payload) != phase:
+            continue
         for player in payload["players"]:
             stat = player["stats"]["pts"]
             status, pts = actual.get((payload["game_key"], player["player_id"]), (None, None))
@@ -71,12 +77,14 @@ def load_props(archive: Path) -> pd.DataFrame:
     return frame
 
 
-def load_team_picks(archive: Path, db: Path) -> pd.DataFrame:
+def load_team_picks(archive: Path, db: Path, phase: str = "initial") -> pd.DataFrame:
     rows = []
     for path in archive.glob("days/*/*.json"):
         if path.name == "manifest.json":
             continue
         payload = _payload(path)
+        if _phase(payload) != phase:
+            continue
         pick = payload.get("team_pick") or {}
         if pick.get("prediction"):
             rows.append(
@@ -113,9 +121,10 @@ def main() -> None:
     )
     parser.add_argument("--db", type=Path, required=True, help="nba.db com os placares (tabela games)")
     parser.add_argument("--output", type=Path, help="CSV linha a linha das projeções avaliadas")
+    parser.add_argument("--phase", choices=["initial", "final"], default="initial", help="Fase da captura")
     args = parser.parse_args()
 
-    props = load_props(args.archive)
+    props = load_props(args.archive, args.phase)
     played = props[props["status"].eq("Jogou") & props["pts"].notna()].copy()
     played["err"] = played["pts"] - played["proj"]
     played["side"] = np.where(played["p_over"] >= played["p_under"], "OVER", "UNDER")
@@ -169,7 +178,7 @@ def main() -> None:
     )
     print(strong_weekly.round(3).to_string())
 
-    teams = load_team_picks(args.archive, args.db)
+    teams = load_team_picks(args.archive, args.db, args.phase)
     if not teams.empty:
         print("\n=== Vencedores ===")
         brier = ((teams["p_home"] - teams["home_won"]) ** 2).mean()

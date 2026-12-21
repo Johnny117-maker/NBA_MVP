@@ -12,12 +12,13 @@ import shutil
 import subprocess
 import threading
 import tomllib
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
 import requests
 
-from .analysis_archive import archive_snapshot
+from .analysis_archive import FINAL_PHASE, archive_snapshot, snapshot_file_stem
 from .app_paths import secrets_path
 from .deploy_mode import is_cloud
 from .live_store import get_state, set_state
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 REPOSITORY = "Johnny117-maker/NBA_MVP"  # repositório oficial; é também o padrão do arquivo diário
 REPOSITORY_ENV = "NBA_ARCHIVE_REPOSITORY"
 BRANCH = "codex/daily-archive"
+REPORT_INTERVAL = timedelta(minutes=110)
 INDEX = "archive/index.json"
 SEED_TAG = "prediction-seed-v1"
 _lock = threading.Lock()
@@ -189,7 +191,7 @@ def publish_day(client: GitHubArchive, day: str, snapshots: list[dict], report: 
         home, away = snapshot["home"], snapshot["away"]
         if not re.fullmatch(r"[A-Z]{2,3}", home) or not re.fullmatch(r"[A-Z]{2,3}", away):
             raise ValueError("Equipe inválida na previsão.")
-        path = f"archive/days/{day}/{away}_at_{home}.json"
+        path = f"archive/days/{day}/{snapshot_file_stem(snapshot)}.json"
         entries.append({"path": path, "mode": "100644", "type": "blob", "content": canonical(document)})
         files[snapshot["game_key"]] = dict(
             game_key=snapshot["game_key"],
@@ -198,6 +200,14 @@ def publish_day(client: GitHubArchive, day: str, snapshots: list[dict], report: 
             captured_at=snapshot["captured_at"],
             players=len(snapshot["players"]),
         )
+    # Sem captura nova, só atualiza o relatório do dia a cada ~2 h: com o workflow rodando
+    # a cada 15 min no horário dos jogos, evita dezenas de commits vazios por dia.
+    if (
+        not entries
+        and previous
+        and utc_now() - datetime.fromisoformat(previous["checked_at"]) < REPORT_INTERVAL
+    ):
+        return dict(games=len(files), commit=None, branch=client.branch, skipped=True)
     manifest = {
         "schema_version": 1,
         "day": day,
@@ -205,11 +215,13 @@ def publish_day(client: GitHubArchive, day: str, snapshots: list[dict], report: 
         "files": sorted(files.values(), key=lambda row: row["game_key"]),
         "report": report,
     }
+    initial = [row for key, row in files.items() if not key.endswith(":" + FINAL_PHASE)]
     index["days"][day] = dict(
         path=manifest_path,
         sha256=digest(manifest),
-        games=len(files),
-        players=sum(row["players"] for row in files.values()),
+        games=len(initial),
+        players=sum(row["players"] for row in initial),
+        final_captures=len(files) - len(initial),
     )
     entries.extend(
         [

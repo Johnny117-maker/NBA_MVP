@@ -163,7 +163,7 @@ def import_results(path: str | Path, document: dict) -> int:
         raise ArchiveError("Hash de resultado remoto inválido.")
     snapshots = [
         s
-        for s in read_snapshots(path, body.get("day"), origin="all")
+        for s in read_snapshots(path, body.get("day"), origin="all", phase="all")
         if s["game_key"] == body.get("game_key") and s["sha256"] == body.get("snapshot_sha256")
     ]
     if not snapshots:

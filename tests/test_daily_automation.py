@@ -70,7 +70,14 @@ def _scenario(tmp_path, monkeypatch, moment, kickoff):
         "src.daily_automation.SeasonSync.run_once", lambda *a: {"live_available": True, "errors": []}
     )
     game = LiveGame(
-        "fixture", "fixture", "2026-11-06", "2026-27", "CLE", "PHI", "pre", moment.isoformat(),
+        "fixture",
+        "fixture",
+        "2026-11-06",
+        "2026-27",
+        "CLE",
+        "PHI",
+        "pre",
+        moment.isoformat(),
         kickoff=kickoff,
     )
     monkeypatch.setattr("src.daily_automation.read_live_games", lambda *a: [game])
@@ -123,3 +130,29 @@ def test_game_inside_the_window_is_captured_with_the_latest_history(tmp_path, mo
     assert captured == ["2026-11-06:CLE:PHI"]
     assert report["waiting"] == []
     assert report["generated"] == 1
+
+
+@pytest.mark.parametrize(("minute", "phases"), [(20, ["initial", "final"]), (50, ["initial"])])
+def test_final_capture_happens_only_in_the_last_40_minutes(tmp_path, monkeypatch, minute, phases):
+    # Início às 00:30 UTC; às 23:40 faltam 50 min (fora da janela final), às 00:10 faltam 20 min.
+    hour, mins = (23, 40) if minute == 50 else (0, 10)
+    day = 6 if minute == 50 else 7
+    moment = datetime(2026, 11, day, hour, mins, tzinfo=UTC)
+    _scenario(tmp_path, monkeypatch, moment, "2026-11-07T00:30:00+00:00")
+    monkeypatch.setattr(
+        "src.daily_automation.injury_snapshot", lambda *a: (pd.DataFrame(), {"source": "teste"})
+    )
+    monkeypatch.setattr("src.daily_automation.bulletin_usable", lambda *a: True)
+    monkeypatch.setattr("src.daily_automation.refresh_prop_feedback", lambda *a: {})
+    monkeypatch.setattr("src.daily_automation.load_research_history", lambda *a: pd.DataFrame({"x": [1]}))
+    monkeypatch.setattr("src.daily_automation.ensure_props_bundle", lambda *a: None)
+    monkeypatch.setattr("src.daily_automation.daily_team_picks", lambda *a: {})
+    calls = []
+    monkeypatch.setattr(
+        "src.daily_automation.create_daily_snapshots",
+        lambda db, games, *a, phase, **k: calls.append(phase) or len(games),
+    )
+    report = generate_daily_archive(tmp_path / "nba.db", object(), tmp_path / "report")
+
+    assert calls == phases
+    assert report["final_generated"] == (1 if "final" in phases else 0)

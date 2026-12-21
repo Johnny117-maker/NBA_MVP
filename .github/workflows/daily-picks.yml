@@ -3,6 +3,10 @@ name: Salvar palpites diarios
 on:
   schedule:
     - cron: '17 */2 * * *'
+    # Captura final (FINAL_CAPTURE_MINUTES em src/daily_automation.py): a cada 15 min no horário
+    # dos jogos, de 16:00 a 03:59 UTC (início às 12h ET nos fins de semana até 22h30 ET).
+    - cron: '7,22,37,52 16-23 * * *'
+    - cron: '7,22,37,52 0-3 * * *'
   workflow_dispatch:
 
 permissions:
