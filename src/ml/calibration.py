@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
+from scipy.special import expit
 from scipy.stats import nbinom, norm, poisson
 from sklearn.isotonic import IsotonicRegression
-from sklearn.linear_model import LogisticRegression
 
 DISTRIBUTIONS = ("poisson", "negbin", "normal")
 _SHAPES = np.array([1.0, 1.5, 2, 3, 4, 6, 8, 12, 16, 25, 40, 60, 100])
@@ -67,23 +67,43 @@ def _logit(p: np.ndarray) -> np.ndarray:
     return np.log(p / (1 - p))
 
 
+def platt_coefficients(x: np.ndarray, y: np.ndarray, iterations: int = 50) -> tuple[float, float]:
+    """Logística sem regularização em uma variável (Newton-Raphson): (intercepto, inclinação).
+
+    Substitui LogisticRegression(C=1e6), cujo parâmetro C foi depreciado no scikit-learn 1.10;
+    dá os mesmos coeficientes em qualquer versão.
+    """
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    design = np.column_stack([np.ones_like(x), x])
+    beta = np.zeros(2)
+    for _ in range(iterations):
+        p = expit(design @ beta)
+        hessian = design.T @ (design * (p * (1 - p))[:, None]) + 1e-9 * np.eye(2)
+        step = np.linalg.solve(hessian, design.T @ (y - p))
+        beta += step
+        if np.max(np.abs(step)) < 1e-10:
+            break
+    return float(beta[0]), float(beta[1])
+
+
 class Calibrator:
     """Platt (logística sobre o logit) ou isotônica; `identity` não altera."""
 
     def __init__(self, method: str):
         self.method = method
-        self.model: LogisticRegression | IsotonicRegression | None = None
+        self.model: tuple[float, float] | IsotonicRegression | None = None
 
     def fit(self, p: np.ndarray, y: np.ndarray) -> Calibrator:
         if self.method == "platt":
-            self.model = LogisticRegression(C=1e6).fit(_logit(p).reshape(-1, 1), y)
+            self.model = platt_coefficients(_logit(p), y)
         elif self.method == "isotonic":
             self.model = IsotonicRegression(out_of_bounds="clip", y_min=0.001, y_max=0.999).fit(p, y)
         return self
 
     def predict(self, p: np.ndarray) -> np.ndarray:
-        if isinstance(self.model, LogisticRegression):
-            return self.model.predict_proba(_logit(p).reshape(-1, 1))[:, 1]
+        if isinstance(self.model, tuple):
+            intercept, slope = self.model
+            return expit(intercept + slope * _logit(p))
         if isinstance(self.model, IsotonicRegression):
             return self.model.predict(p)
         return np.asarray(p)

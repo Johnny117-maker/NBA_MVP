@@ -107,7 +107,9 @@ def fit_calibration(results: pd.DataFrame) -> dict | None:
     """
     if len(results) < MIN_CALIBRATION_ROWS:
         return None
-    intercept, slope = _fit_logistic(
+    from ..ml.calibration import platt_coefficients
+
+    intercept, slope = platt_coefficients(
         _logit(results["probability"].to_numpy()), results["outcome"].to_numpy(dtype=float)
     )
     return {
@@ -117,20 +119,6 @@ def fit_calibration(results: pd.DataFrame) -> dict | None:
         "start": results["game_date"].min().date().isoformat(),
         "end": results["game_date"].max().date().isoformat(),
     }
-
-
-def _fit_logistic(x: np.ndarray, y: np.ndarray, iterations: int = 50) -> tuple[float, float]:
-    """Regressão logística sem regularização (Newton-Raphson), igual em qualquer versão do sklearn."""
-    design = np.column_stack([np.ones_like(x), x])
-    beta = np.zeros(2)
-    for _ in range(iterations):
-        p = 1 / (1 + np.exp(-(design @ beta)))
-        hessian = design.T @ (design * (p * (1 - p))[:, None]) + 1e-9 * np.eye(2)
-        step = np.linalg.solve(hessian, design.T @ (y - p))
-        beta += step
-        if np.max(np.abs(step)) < 1e-10:
-            break
-    return float(beta[0]), float(beta[1])
 
 
 def _logit(p: np.ndarray) -> np.ndarray:
