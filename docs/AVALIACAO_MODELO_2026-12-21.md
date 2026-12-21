@@ -74,6 +74,19 @@ gravadas junto com as capturas, não dá para medir vantagem real contra as casa
 | Média | 85 | 67,1% | 63,0% |
 | Baixa | 70 | 48,6% | 54,2% |
 
+## Mudanças implementadas a partir desta avaliação
+
+1. **Bloqueio de jogadores parados** (`src/analysis_archive.py`, `MAX_TEAM_GAMES_MISSED = 1`): a captura
+   deixa de fora quem perdeu 2 ou mais jogos seguidos do time. Nas capturas, mesmo depois do filtro de
+   lesões, a taxa de não participação foi de 6% (0 jogos perdidos), 30% (1), 52% (2) e 57-73% (3+).
+   Dias sem jogar, sozinhos, não indicam risco: com 4+ dias e nenhum jogo do time perdido, 6,4%.
+2. **Recalibração das probabilidades** (`src/prop_feedback.py`, `props-feedback-v3`): Platt ajustado
+   nas probabilidades brutas pré-jogo (`over_raw`), com aceite só se Brier e log loss melhorarem nas
+   datas posteriores. Antes, a calibração era desligada sempre que o ajuste de média era aplicado.
+   Com as capturas até 20/12: PTS adotado (Brier 0,2524 → 0,2483); REB e AST mantidos (ganho abaixo
+   do mínimo). `fit_calibration` passou a usar Newton-Raphson em numpy, sem depender da versão do
+   scikit-learn.
+
 ## Próximos passos sugeridos
 
 1. Recalibrar as probabilidades de props acima de 60% (por exemplo, escala da dispersão ou

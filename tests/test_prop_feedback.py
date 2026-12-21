@@ -45,6 +45,72 @@ def test_feedback_is_adopted_only_after_improvement_on_later_dates():
     assert all(item["status"] == "Modelo base mantido" for item in rejected["stats"].values())
 
 
+def probability_samples(*, overconfident: bool):
+    """Previsões pré-jogo de PTS em 20 datas; com excesso de confiança, 72% previsto vira ~58%."""
+    rng = np.random.default_rng(7)
+    rows = []
+    for index, day in enumerate(pd.date_range("2026-09-01", periods=20)):
+        for player in range(60):
+            p_over = float(rng.choice([0.28, 0.40, 0.60, 0.72]))
+            true_p = 0.5 + (p_over - 0.5) * (0.35 if overconfident else 1.0)
+            over = rng.random() < true_p
+            rows.append(
+                dict(
+                    day=day.date().isoformat(),
+                    game=str(index),
+                    player=str(player),
+                    team="BOS",
+                    stat="pts",
+                    bayes=15.0,
+                    ml=15.0,
+                    base=15.0,
+                    actual=20.0 if over else 10.0,
+                    p_over=p_over,
+                    line=14.5,
+                )
+            )
+    return pd.DataFrame(rows)
+
+
+def test_overconfident_probabilities_are_recalibrated_only_with_later_date_improvement():
+    report = evaluate_feedback(probability_samples(overconfident=True), "2026-09-21")
+    result = report["stats"]["pts"]["probability"]
+    assert result["status"] == "Aplicado"
+    assert 0 < result["calibration"]["slope"] < 1  # puxa as chances para perto de 50%
+    assert result["brier_calibrated"] < result["brier_original"]
+    assert result["calibration"]["end"] < report["stats"]["pts"]["test_start"]
+
+    honest = evaluate_feedback(probability_samples(overconfident=False), "2026-09-21")
+    assert honest["stats"]["pts"]["probability"]["status"] == "Probabilidade original mantida"
+
+
+def test_recalibrated_projection_keeps_raw_probability_for_future_learning():
+    class FixedModel:
+        def predict(self, frame):
+            return np.full(len(frame), 20.0)
+
+    manifest = dict(weights={s: 0.5 for s in STATS}, dispersion={s: 10.0 for s in STATS})
+    bundle = PropsBundle({s: FixedModel() for s in STATS}, copy.deepcopy(manifest))
+    row = dict.fromkeys(FEATURES, 0.0)
+    row["expected_minutes"] = 30
+    for stat in STATS:
+        row.update({f"{stat}_bayes": 10, f"{stat}_alpha": 20, f"{stat}_dynamic": 0.5})
+    calibration = dict(intercept=0.0, slope=0.5, n=600, start="2026-09-01", end="2026-09-14")
+    bundle.manifest["feedback"] = dict(
+        id="feedback-test",
+        stats={
+            s: dict(
+                status="Modelo base mantido", probability=dict(status="Aplicado", calibration=calibration)
+            )
+            for s in STATS
+        },
+    )
+    estimate = project_props(pd.Series(row), bundle)["stats"]["pts"]
+    assert abs(estimate["over"] - 0.5) < abs(estimate["over_raw"] - 0.5)
+    assert estimate["over"] + estimate["under"] == pytest.approx(1)
+    assert estimate["probability_context"]["active"] is True
+
+
 def test_one_round_and_missing_results_never_activate_adjustments():
     table = samples()
     report = evaluate_feedback(table.loc[table.day.eq("2026-09-01")], "2026-09-13")

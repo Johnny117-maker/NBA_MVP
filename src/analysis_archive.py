@@ -193,6 +193,17 @@ def shooting_context(rows: pd.DataFrame) -> dict:
     }
 
 
+# Capturas de 29/10 a 20/12/2026, já com o filtro de lesões: quem perdeu 0 jogos seguidos do time
+# ficou fora em 6% dos casos; 1 jogo, 30%; 2 jogos, 52%; 3 ou mais, 57% a 73%. Dias sem jogar,
+# sozinhos, não indicam risco (folga do calendário). Ver docs/AVALIACAO_MODELO_2026-12-21.md.
+MAX_TEAM_GAMES_MISSED = 1
+
+
+def team_games_missed(team_dates: pd.Series, last_game: pd.Timestamp) -> int:
+    """Jogos do time disputados depois do último jogo do atleta, antes do dia do palpite."""
+    return int(team_dates.gt(last_game).sum())
+
+
 def highlighted_players(
     history: pd.DataFrame,
     game: LiveGame,
@@ -200,6 +211,10 @@ def highlighted_players(
     top_n: int | None = 3,
 ) -> pd.DataFrame:
     before = history.loc[history["game_date"].lt(pd.Timestamp(game.day))]
+    team_dates = {
+        team: before.loc[before["team"].eq(team), "game_date"].drop_duplicates()
+        for team in (game.home, game.away)
+    }
     candidates = []
     for pid, rows in before.groupby("player_id", sort=False):
         latest = rows.iloc[-1]
@@ -208,6 +223,7 @@ def highlighted_players(
             or latest["season"] != game.season
             or (pd.Timestamp(game.day) - latest["game_date"]).days > (45 if top_n is None else 14)
             or len(rows) < 3
+            or team_games_missed(team_dates[latest["team"]], latest["game_date"]) > MAX_TEAM_GAMES_MISSED
         ):
             continue
         recent = rows.tail(5)

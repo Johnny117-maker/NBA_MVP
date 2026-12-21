@@ -347,6 +347,18 @@ def project_props(row: pd.Series, bundle: PropsBundle | None = None) -> dict:
         effective_shape = 1 / (1 / shape + 1 / posterior_shape)
         distribution = count_distribution(central, effective_shape)
         line = math.floor(bayes) + 0.5
+        over_raw = float(distribution.sf(math.floor(line)))
+        over = over_raw
+        recalibration = adjustment.get("probability", {})
+        if recalibration.get("status") == "Aplicado":
+            from .betting.backtest import calibrate_over
+
+            over = calibrate_over(over_raw, recalibration["calibration"])
+            probability_context.update(
+                active=True,
+                status="Probabilidade recalibrada pelos resultados pré-jogo (Platt)",
+                feedback_calibration=recalibration["calibration"],
+            )
         result["stats"][stat] = {
             "bayes": bayes,
             "xgboost": ml,
@@ -363,8 +375,9 @@ def project_props(row: pd.Series, bundle: PropsBundle | None = None) -> dict:
             "low": float(distribution.ppf(0.1)),
             "high": float(distribution.ppf(0.9)),
             "line": line,
-            "over": float(distribution.sf(math.floor(line))),
-            "under": float(distribution.cdf(math.floor(line))),
+            "over": over,
+            "under": 1.0 - over,
+            "over_raw": over_raw,
             "dynamic_rate": float(row[f"{stat}_dynamic"]),
         }
     return result

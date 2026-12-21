@@ -16,10 +16,11 @@ from .live_store import get_state, set_state
 from .live_types import EASTERN, utc_now
 from .prop_training import STATS, PropsBundle
 
-VERSION = "props-feedback-v2"
+VERSION = "props-feedback-v3"
 MIN_ROWS = 120
 MIN_DATES = 8
 MAX_CORRECTION = {"pts": 3.0, "reb": 1.5, "ast": 1.5}
+MIN_PROBABILITY_TEST = 200
 
 
 def feedback_rows(path: str | Path, before_day: str) -> pd.DataFrame:
@@ -64,6 +65,8 @@ def feedback_rows(path: str | Path, before_day: str) -> pd.DataFrame:
                     base = float(
                         estimate.get("base_projected", (1 - weight) * float(bayes) + weight * float(ml or 0))
                     )
+                    # Probabilidade bruta: a calibração nunca aprende com a própria saída.
+                    over = estimate.get("over_raw", estimate.get("over"))
                     rows.append(
                         dict(
                             day=snapshot["day"],
@@ -75,6 +78,8 @@ def feedback_rows(path: str | Path, before_day: str) -> pd.DataFrame:
                             ml=float(ml) if ml is not None else np.nan,
                             base=base,
                             actual=float(actual),
+                            p_over=float(over) if over is not None else np.nan,
+                            line=float(estimate["line"]) if estimate.get("line") is not None else np.nan,
                         )
                     )
     if not rows:
@@ -93,6 +98,59 @@ def _prediction(rows: pd.DataFrame, weight: float | None, correction: float) -> 
         else np.where(rows.ml.notna(), (1 - weight) * rows.bayes + weight * rows.ml, rows.bayes)
     )
     return np.clip(base + correction, 0, None)
+
+
+def _outcomes(rows: pd.DataFrame) -> pd.DataFrame:
+    if "p_over" not in rows:
+        return pd.DataFrame(columns=["probability", "outcome", "game_date"])
+    rows = rows.dropna(subset=["p_over", "line"])
+    return pd.DataFrame(
+        dict(
+            probability=rows.p_over.to_numpy(),
+            outcome=(rows.actual > rows.line).astype(float).to_numpy(),
+            game_date=pd.to_datetime(rows.day).to_numpy(),
+        )
+    )
+
+
+def _scores(probability: np.ndarray, outcome: np.ndarray) -> tuple[float, float]:
+    clipped = np.clip(probability, 1e-6, 1 - 1e-6)
+    brier = float(np.mean((clipped - outcome) ** 2))
+    log_loss = float(-np.mean(outcome * np.log(clipped) + (1 - outcome) * np.log(1 - clipped)))
+    return brier, log_loss
+
+
+def probability_calibration(fit: pd.DataFrame, test: pd.DataFrame) -> dict:
+    """Platt nas probabilidades brutas pré-jogo; adotada só se melhorar datas posteriores.
+
+    As capturas mostraram excesso de confiança (60-80% previstos, ~54-61% observados).
+    Ajuste nas datas de `fit`, aceite pelo Brier e log loss nas datas de `test`.
+    """
+    from .betting.backtest import calibrate_over, fit_calibration
+
+    fit_rows, test_rows = _outcomes(fit), _outcomes(test)
+    calibration = fit_calibration(fit_rows) if len(test_rows) >= MIN_PROBABILITY_TEST else None
+    if calibration is None:
+        return dict(status="Aguardando amostra", fit_rows=len(fit_rows), test_rows=len(test_rows))
+    raw = test_rows.probability.to_numpy()
+    adjusted = np.array([calibrate_over(p, calibration) for p in raw])
+    outcome = test_rows.outcome.to_numpy()
+    raw_brier, raw_log_loss = _scores(raw, outcome)
+    new_brier, new_log_loss = _scores(adjusted, outcome)
+    accepted = bool(
+        calibration["slope"] > 0
+        and raw_brier - new_brier >= max(0.0015, raw_brier * 0.01)
+        and new_log_loss <= raw_log_loss + 0.001
+    )
+    return dict(
+        status="Aplicado" if accepted else "Probabilidade original mantida",
+        calibration=calibration,
+        test_rows=len(test_rows),
+        brier_original=raw_brier,
+        brier_calibrated=new_brier,
+        log_loss_original=raw_log_loss,
+        log_loss_calibrated=new_log_loss,
+    )
 
 
 def evaluate_feedback(table: pd.DataFrame, before_day: str) -> dict:
@@ -146,6 +204,7 @@ def evaluate_feedback(table: pd.DataFrame, before_day: str) -> dict:
             base_mae=baseline,
             candidate_mae=candidate,
             improvement=baseline - candidate,
+            probability=probability_calibration(fit, test),
         )
     if any(item["status"] == "Aplicado" for item in report["stats"].values()):
         report["status"] = "Ajustes validados"

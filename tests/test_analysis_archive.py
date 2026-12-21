@@ -110,6 +110,22 @@ def test_automatic_scope_records_all_eligible_players_and_excludes_injuries(tmp_
     assert snapshot["selection_scope"] == "Todos os elegíveis"
 
 
+def test_players_who_missed_two_team_games_are_blocked_but_calendar_gaps_are_not(research_history):
+    days = sorted(research_history.game_date.unique())
+    last_two = research_history.game_date.isin(days[-2:])
+    history = research_history.loc[
+        ~(research_history.player_id.eq(3) & last_two)  # perdeu 2 jogos do BOS: bloqueado
+        & ~(research_history.player_id.eq(4) & research_history.game_date.eq(days[-1]))  # perdeu 1
+    ]
+    chosen = set(highlighted_players(history, pregame(), top_n=None).player_id)
+    assert 3 not in chosen
+    assert {1, 2, 4} <= chosen
+
+    # Folga do time inteiro (5 dias sem jogos) não é ausência do atleta.
+    idle = research_history.loc[research_history.game_date.lt(pd.Timestamp("2026-10-23"))]
+    assert len(highlighted_players(idle, pregame(), top_n=None)) == 20
+
+
 def test_new_snapshots_exclude_injuries_before_top_three_without_rewriting_old_snapshots(
     tmp_path, research_history
 ):
