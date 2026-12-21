@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -139,7 +140,7 @@ def _correction_test(rows: pd.DataFrame, mask: pd.Series, column: str) -> dict:
 def analyze(rows: pd.DataFrame, column: str = "pred_selected") -> dict:
     """Insights por mercado e segmento, erros por jogador e por adversário, e desempenho no tempo."""
     insights = []
-    tested = []
+    tested: list[dict[str, Any]] = []
     for market, data in rows.groupby("market"):
         data = data.reset_index(drop=True)
         residual = (data[column] - data["actual"]).to_numpy()
@@ -149,7 +150,7 @@ def analyze(rows: pd.DataFrame, column: str = "pred_selected") -> dict:
             mask = segment.rule(data).fillna(False).astype(bool)
             subset = data.loc[mask]
             games = subset["game_id"].nunique()
-            entry = {
+            entry: dict[str, Any] = {
                 "market": market,
                 "segment": segment.key,
                 "problem": segment.label,
