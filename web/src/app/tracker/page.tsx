@@ -28,6 +28,7 @@ const KINDS = [
   ["apostado", "Apostas reais", "var(--chart-1)"],
   ["simulado", "Simuladas", "var(--chart-2)"],
   ["nao_apostado", "Não apostadas", "var(--chart-5)"],
+  ["automatico", "Automáticas", "var(--chart-3)"],
 ] as const;
 const STATUS_TONE: Record<string, string> = { ganha: "text-positive", perdida: "text-negative", pendente: "text-muted-foreground", anulada: "text-grade-moderate", devolvida: "text-grade-moderate" };
 
@@ -61,7 +62,7 @@ function GroupTable<K extends string>({ title, rows, labelKey }: { title: string
 
 export default function TrackerPage() {
   const [kind, setKind] = useState<string>("apostado");
-  const metrics = useApi<Metrics>("/api/bets/metrics");
+  const metrics = useApi<Metrics>(`/api/bets/metrics?focus=${kind}`);
   const bets = useApi<Bet[]>("/api/bets");
   const [message, setMessage] = useState<string | null>(null);
   const reload = () => { metrics.reload(); bets.reload(); };
@@ -83,7 +84,7 @@ export default function TrackerPage() {
       <PageHeader
         eyebrow="Bet Tracker"
         title="Histórico de palpites"
-        description="Apostas reais, simuladas e palpites não apostados ficam separados. A liquidação usa o box score oficial e roda na atualização diária ou neste botão."
+        description="Apostas reais, simuladas, não apostadas e automáticas ficam separadas. Automáticas: cada recomendação com odd real, gravada na consulta de odds com 1 unidade. A liquidação usa o box score oficial e roda na atualização diária ou neste botão."
         actions={<button onClick={settle} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-sm hover:bg-accent"><CheckCheck className="size-4" aria-hidden /> Liquidar encerrados</button>}
       />
       {message && <p className="rounded-lg border border-border bg-card px-3 py-2 text-sm">{message}</p>}
@@ -135,11 +136,11 @@ export default function TrackerPage() {
 
       {m && (
         <div className="grid gap-6 xl:grid-cols-2">
-          <GroupTable title="Por mercado" rows={m.by_market} labelKey="market" />
-          <GroupTable title="Por faixa de odd" rows={m.by_odds_band} labelKey="band" />
+          <GroupTable title={`Por mercado · ${kindLabel}`} rows={m.by_market} labelKey="market" />
+          <GroupTable title={`Por faixa de odd · ${kindLabel}`} rows={m.by_odds_band} labelKey="band" />
         </div>
       )}
-      {m && <GroupTable title="Por jogador" rows={m.by_player.slice(0, 15)} labelKey="player" />}
+      {m && <GroupTable title={`Por jogador · ${kindLabel}`} rows={m.by_player.slice(0, 15)} labelKey="player" />}
 
       <Section title={`Registros: ${kindLabel}`}>
         {bets.loading && !bets.data && <LoadingGrid rows={1} />}

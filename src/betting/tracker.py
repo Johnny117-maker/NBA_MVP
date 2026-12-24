@@ -3,7 +3,9 @@
 Tipos de registro (nunca misturados nas métricas):
 - "simulado": palpite da plataforma acompanhado com stake fictícia;
 - "nao_apostado": palpite anotado sem aposta (mede acerto, lucro hipotético);
-- "apostado": aposta efetivamente feita pelo usuário.
+- "apostado": aposta efetivamente feita pelo usuário;
+- "automatico": recomendação gravada sozinha na consulta de odds (1 unidade, melhor odd). No banco é
+  kind='simulado' com origin='auto', porque o CHECK de `kind` não muda sem recriar a tabela.
 
 Também guarda as consultas de odds (`odds_snapshots`) para detectar mudança de linha.
 """
@@ -21,6 +23,7 @@ import numpy as np
 import pandas as pd
 
 KINDS = ("simulado", "nao_apostado", "apostado")
+AUTO_KIND = "automatico"
 STATUSES = ("pendente", "ganha", "perdida", "devolvida", "anulada")
 
 _SCHEMA = """
@@ -48,7 +51,8 @@ CREATE TABLE IF NOT EXISTS bets (
     result_value REAL,
     profit REAL,
     closing_odds REAL,
-    settled_at TEXT
+    settled_at TEXT,
+    origin TEXT
 );
 CREATE TABLE IF NOT EXISTS odds_snapshots (
     captured_at TEXT NOT NULL,
@@ -68,6 +72,8 @@ def connect(path: str | Path) -> Iterator[sqlite3.Connection]:
     with closing(sqlite3.connect(path, timeout=15)) as connection, connection:
         connection.row_factory = sqlite3.Row
         connection.executescript(_SCHEMA)
+        if "origin" not in {row["name"] for row in connection.execute("PRAGMA table_info(bets)")}:
+            connection.execute("ALTER TABLE bets ADD COLUMN origin TEXT")  # bancos de antes da coluna
         yield connection
 
 
@@ -93,10 +99,35 @@ def add_bet(path: str | Path, bet: dict) -> int:
         return int(cursor.lastrowid or 0)
 
 
+def add_auto_bets(path: str | Path, bets: list[dict]) -> int:
+    """Grava as recomendações do dia uma vez por seleção (a 1ª consulta vale). Devolve quantas entraram."""
+    fields = (
+        "game_date game_key matchup bet_type market side line selection player_id team odds "
+        "bookmaker probability expected_value grade stake"
+    ).split()
+    added = 0
+    with connect(path) as connection:
+        for bet in bets:
+            if connection.execute(
+                "SELECT 1 FROM bets WHERE origin='auto' AND game_key=? AND market=? AND side=? "
+                "AND selection=?",
+                (bet["game_key"], bet["market"], bet["side"], bet["selection"]),
+            ).fetchone():
+                continue
+            connection.execute(
+                f"INSERT INTO bets (created_at,kind,origin,{','.join(fields)}) "
+                f"VALUES (?,'simulado','auto'{',?' * len(fields)})",
+                [now_iso(), *(bet.get(name) for name in fields)],
+            )
+            added += 1
+    return added
+
+
 def list_bets(path: str | Path, kind: str | None = None) -> pd.DataFrame:
     with connect(path) as connection:
-        query = "SELECT * FROM bets" + (" WHERE kind = ?" if kind else "") + " ORDER BY game_date, id"
-        return pd.read_sql_query(query, connection, params=(kind,) if kind else ())
+        frame = pd.read_sql_query("SELECT * FROM bets ORDER BY game_date, id", connection)
+    frame.loc[frame["origin"].eq("auto"), "kind"] = AUTO_KIND
+    return frame.loc[frame["kind"].eq(kind)].reset_index(drop=True) if kind else frame
 
 
 def update_bet(
@@ -226,8 +257,12 @@ def _group_metrics(rows: pd.DataFrame) -> dict:
     }
 
 
-def metrics(bets: pd.DataFrame) -> dict:
-    """Métricas por tipo de registro, mercado, faixa de odd, jogador e evolução do lucro."""
+def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
+    """Métricas por tipo de registro, mercado, faixa de odd, jogador e evolução do lucro.
+
+    `focus` restringe mercado, faixa de odd, jogador e CLV a um tipo: as automáticas são centenas por dia
+    e engoliriam as apostas reais nessas tabelas.
+    """
     if bets.empty:
         return {
             "by_kind": {},
@@ -239,6 +274,9 @@ def metrics(bets: pd.DataFrame) -> dict:
         }
     data = bets.copy()
     by_kind = {kind: _group_metrics(rows) for kind, rows in data.groupby("kind")}
+    cumulative_source = data
+    if focus:
+        data = data.loc[data["kind"].eq(focus)]
     by_market = [{"market": m, **_group_metrics(r)} for m, r in data.groupby("market")]
     bands = pd.cut(data["odds"], [1.0, 1.5, 1.8, 2.1, 2.6, 4.0, np.inf], right=False)
     by_odds_band = [
@@ -250,9 +288,9 @@ def metrics(bets: pd.DataFrame) -> dict:
         key=lambda row: row["profit"],
         reverse=True,
     )[:15]
-    settled = data.loc[data["profit"].notna() & data["status"].ne("pendente")].sort_values(
-        ["settled_at", "id"]
-    )
+    settled = cumulative_source.loc[
+        cumulative_source["profit"].notna() & cumulative_source["status"].ne("pendente")
+    ].sort_values(["settled_at", "id"])
     cumulative: list[dict] = []
     for kind, rows in settled.groupby("kind"):
         running = rows["profit"].cumsum()

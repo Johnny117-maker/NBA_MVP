@@ -327,6 +327,53 @@ def test_falha_parcial_nas_odds_nao_apaga_cotacoes_anteriores(client, monkeypatc
     assert get_state(main.db_path(), "odds_board:2000-01-01") is None
 
 
+def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.live_store import get_state
+
+    quotes = get_state(main.db_path(), f"odds_board:{TODAY.isoformat()}")  # cotações do cenário de teste
+    card = dict(
+        game_key=f"{TODAY.isoformat()}:AAA-BBB",
+        matchup="BBB @ AAA",
+        bet_type="player",
+        market="pts",
+        side="Over",
+        line=20.5,
+        selection="Jogador A",
+        player_id=7,
+        team="AAA",
+        odds=1.95,
+        bookmaker="Casa",
+        probability=0.58,
+        expected_value=0.13,
+        grade="Boa oportunidade",
+    )
+    board = {
+        "games": [],
+        "cards": [
+            card,
+            card | {"selection": "Sem odd", "odds": None},
+            card | {"selection": "Fraca", "grade": "Sem vantagem estatística"},
+        ],
+    }
+    monkeypatch.setattr(main, "get_board", lambda *_args, **_kwargs: board)
+    monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
+    monkeypatch.setattr(main, "fetch_game_odds", lambda _client: quotes)
+    assert client.post("/api/odds/refresh").json()["auto_bets"] == 1
+    assert client.post("/api/odds/refresh").json()["auto_bets"] == 0  # 2ª consulta não duplica
+    [auto] = client.get("/api/bets", params={"kind": "automatico"}).json()
+    assert (auto["selection"], auto["stake"], auto["odds"], auto["status"]) == (
+        "Jogador A",
+        1.0,
+        1.95,
+        "pendente",
+    )
+    metrics = client.get("/api/bets/metrics", params={"focus": "automatico"}).json()
+    assert metrics["by_kind"]["automatico"]["bets"] == 1
+    assert [row["bets"] for row in metrics["by_market"]] == [1]
+
+
 def test_atualizacao_de_odds_simultanea_responde_409_sem_gastar_creditos(client, monkeypatch):
     from types import SimpleNamespace
 

@@ -571,7 +571,7 @@ def _settle_finished() -> int:
 
 @app.get("/api/bets")
 def bets(kind: str | None = None) -> list[dict]:
-    if kind is not None and kind not in tracker.KINDS:
+    if kind is not None and kind not in (*tracker.KINDS, tracker.AUTO_KIND):
         raise HTTPException(422, "Tipo inválido.")
     return clean(tracker.list_bets(tracker_path(), kind).to_dict("records"))
 
@@ -586,29 +586,49 @@ def add_bet(body: BetIn) -> dict:
     try:
         bet_id = tracker.add_bet(
             tracker_path(),
-            {
-                "game_date": card["game_key"].split(":", 1)[0],
-                "game_key": card["game_key"],
-                "matchup": card["matchup"],
+            _bet_from_card(card)
+            | {
                 "kind": body.kind,
-                "bet_type": card["bet_type"],
-                "market": card["market"],
-                "side": card["side"],
-                "line": card["line"],
-                "selection": card["selection"],
-                "player_id": card.get("player_id"),
-                "team": card.get("team"),
                 "odds": odds,
                 "bookmaker": body.bookmaker or card.get("bookmaker"),
-                "probability": card["probability"],
                 "expected_value": ev,
-                "grade": card["grade"],
                 "stake": body.stake,
             },
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {"id": bet_id}
+
+
+def _bet_from_card(card: dict) -> dict:
+    return {
+        "game_date": card["game_key"].split(":", 1)[0],
+        "game_key": card["game_key"],
+        "matchup": card["matchup"],
+        "bet_type": card["bet_type"],
+        "market": card["market"],
+        "side": card["side"],
+        "line": card["line"],
+        "selection": card["selection"],
+        "player_id": card.get("player_id"),
+        "team": card.get("team"),
+        "odds": card.get("odds"),
+        "bookmaker": card.get("bookmaker"),
+        "probability": card["probability"],
+        "expected_value": card.get("expected_value"),
+        "grade": card["grade"],
+        "stake": 1.0,
+    }
+
+
+def _record_auto_bets(board: dict) -> int:
+    """Recomendações com odd real viram apostas automáticas de 1 unidade (Bet Tracker, aba Automáticas)."""
+    picks = [
+        _bet_from_card(c)
+        for c in board["cards"]
+        if c.get("odds") and GRADE_RANK[c["grade"]] <= GRADE_RANK["Oportunidade moderada"]
+    ]
+    return tracker.add_auto_bets(tracker_path(), picks)
 
 
 @app.patch("/api/bets/{bet_id}")
@@ -631,8 +651,8 @@ def settle() -> dict:
 
 
 @app.get("/api/bets/metrics")
-def bet_metrics(kind: str | None = None) -> dict:
-    return clean(tracker.metrics(tracker.list_bets(tracker_path(), kind)))
+def bet_metrics(kind: str | None = None, focus: str | None = None) -> dict:
+    return clean(tracker.metrics(tracker.list_bets(tracker_path(), kind), focus))
 
 
 # ---------------------------------------------------------------- desempenho dos modelos
@@ -757,5 +777,6 @@ def _refresh_odds(keys) -> dict:
             )
     if quotes:
         tracker.save_odds_snapshot(tracker_path(), quotes)
-    get_board(day, refresh=True)
-    return {"quotes": len(quotes), "errors": errors}
+    board = get_board(day, refresh=True)
+    auto_bets = _record_auto_bets(board) if quotes else 0
+    return {"quotes": len(quotes), "errors": errors, "auto_bets": auto_bets}

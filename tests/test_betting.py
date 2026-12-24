@@ -351,6 +351,46 @@ def test_tracker_liquida_e_calcula_metricas(tmp_path):
     assert result["clv"]["average"] == pytest.approx(1.9 / 1.8 - 1)
 
 
+def test_banco_antigo_ganha_coluna_origin_sem_perder_apostas(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "bt.sqlite"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "CREATE TABLE bets (id INTEGER PRIMARY KEY, created_at TEXT, game_date TEXT, game_key TEXT, "
+            "matchup TEXT, kind TEXT, bet_type TEXT, market TEXT, side TEXT, line REAL, selection TEXT, "
+            "player_id INTEGER, team TEXT, odds REAL, bookmaker TEXT, probability REAL, expected_value REAL, "
+            "grade TEXT, stake REAL, status TEXT DEFAULT 'pendente', result_value REAL, profit REAL, "
+            "closing_odds REAL, settled_at TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO bets (created_at,game_date,game_key,matchup,kind,bet_type,market,side,selection,"
+            "probability,stake) VALUES ('t','2026-11-01','k','m','simulado','player','pts','Over','A',0.6,1)"
+        )
+    pick = dict(
+        game_date="2026-11-01",
+        game_key="k",
+        matchup="m",
+        bet_type="player",
+        market="pts",
+        side="Over",
+        line=20.5,
+        selection="A",
+        odds=1.9,
+        probability=0.6,
+        grade="Boa oportunidade",
+        stake=1.0,
+    )
+    assert tracker.add_auto_bets(path, [pick, pick]) == 1
+    assert tracker.add_auto_bets(path, [pick | {"line": 21.5}]) == 0  # linha mudou: a 1ª vale
+    bets = tracker.list_bets(path)
+    assert list(bets["kind"]) == ["simulado", tracker.AUTO_KIND]
+    assert len(tracker.list_bets(path, tracker.AUTO_KIND)) == 1
+    focused = tracker.metrics(bets, focus=tracker.AUTO_KIND)
+    assert set(focused["by_kind"]) == {"simulado", tracker.AUTO_KIND}
+    assert [row["bets"] for row in focused["by_market"]] == [1]
+
+
 def test_tracker_nao_liquida_o_dia_de_hoje(tmp_path):
     path = tmp_path / "bt.sqlite"
     tracker.add_bet(
