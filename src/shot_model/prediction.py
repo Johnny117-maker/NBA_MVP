@@ -8,7 +8,7 @@ import pandas as pd
 from ..player_features import DEFAULT_REST_DAYS, EMA_HALFLIFE_SLOW
 from ..shot_features import THREE_POINT_ZONES, ZONE_LABELS_PT, ZONES, opponent_zone_defense
 from .config import ZoneModelBundle
-from .features import _efficiency_features, _share_features
+from .features import _efficiency_features, _share_features, shrunk_fg_pct
 
 
 def predict_zone_distribution(bundle: ZoneModelBundle, rows: pd.DataFrame) -> pd.DataFrame:
@@ -106,7 +106,7 @@ def live_zone_snapshot(
     rest_days: int = DEFAULT_REST_DAYS,
 ) -> pd.DataFrame:
     """Estado atual (sem `shift`) de um jogador para prever um jogo futuro —
-    mesmo princípio de `player_metrics.py::player_snapshot`: recalcula a EWMA
+    mesmo princípio de `player_metrics.py::player_snapshot`: recalcula as médias
     incluindo o último jogo já disputado, em vez de usar a versão "defasada
     em um jogo" que o treino usa (lá o `shift(1)` existe para não vazar o
     resultado do próprio jogo que está sendo previsto; aqui não existe esse
@@ -132,12 +132,9 @@ def live_zone_snapshot(
         share_series = player_rows[f"share_{zone}"].ewm(halflife=EMA_HALFLIFE_SLOW, min_periods=1).mean()
         features[f"share_avg10_{zone}"] = float(share_series.iloc[-1])
 
-        eff_rows = player_rows[player_rows[f"attempts_{zone}"] > 0]
-        if not eff_rows.empty:
-            fgpct_series = eff_rows[f"fg_pct_{zone}"].ewm(halflife=EMA_HALFLIFE_SLOW, min_periods=1).mean()
-            features[f"fgpct_avg10_{zone}"] = float(fgpct_series.iloc[-1])
-        else:
-            features[f"fgpct_avg10_{zone}"] = float("nan")
+        features[f"fgpct_to_date_{zone}"] = float(
+            shrunk_fg_pct(player_rows[f"makes_{zone}"].sum(), player_rows[f"attempts_{zone}"].sum(), zone)
+        )
 
         defense_share = defense_snapshot.get(f"defense_share_allowed_avg_{zone}", float("nan"))
         defense_fg_pct = defense_snapshot.get(f"defense_fgpct_allowed_avg_{zone}", float("nan"))
@@ -155,9 +152,6 @@ def fill_missing_features_with_league_average(bundle: ZoneModelBundle, row: pd.D
     for zone in ZONES:
         filled[f"share_avg10_{zone}"] = filled[f"share_avg10_{zone}"].fillna(
             bundle.league_avg_share[zone]
-        )
-        filled[f"fgpct_avg10_{zone}"] = filled[f"fgpct_avg10_{zone}"].fillna(
-            bundle.league_avg_fg_pct[zone]
         )
         filled[f"defense_share_allowed_avg_{zone}"] = filled[
             f"defense_share_allowed_avg_{zone}"

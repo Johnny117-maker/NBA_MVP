@@ -44,6 +44,8 @@ ZONE_FG_PCT_PRIOR: dict[str, float] = {
     "Above the Break 3": 0.360,
     "Backcourt": 0.050,
 }
+# Peso, em arremessos, do prior acima no acerto acumulado do jogador (`shrunk_fg_pct`).
+PLAYER_FG_PCT_PRIOR_ATTEMPTS = 50
 
 
 @dataclass

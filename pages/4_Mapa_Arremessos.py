@@ -489,13 +489,10 @@ with tab_projections:
             use_container_width=True,
         )
 
-        n_players_collected = zone_games_with_features["player_id"].nunique()
         st.caption(
-            "Validação walk-forward (holdout cronológico, "
-            "`src/shot_model.py::walk_forward_evaluate_zone_models`): o MAE de pontos de "
-            "bola-de-quadra desta decomposição por zona fica bem abaixo do MAE de só "
-            "prever a média constante (checado com os dados reais já coletados). Amostra "
-            f"ainda pequena ({n_players_collected} jogadores coletados) — a defesa por "
-            "zona de cada adversário, em especial, tende a melhorar conforme mais "
-            "jogadores forem coletados."
+            "Medido em 25/12/2026, retreinando a cada dia só com jogos anteriores (6.137 atuações): "
+            "sabendo quantos arremessos o jogador tentou, o erro médio é de 2,6 pontos de quadra; com a "
+            "média dos últimos 10 jogos, como no campo acima, é de 4,2. O que mais pesa é acertar os "
+            "arremessos previstos. A divisão por zona empata com multiplicar os arremessos pelos pontos "
+            "por arremesso do jogador, e a defesa do adversário costuma mudar a conta em cerca de 0,1 ponto."
         )

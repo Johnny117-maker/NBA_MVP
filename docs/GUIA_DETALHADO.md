@@ -658,13 +658,17 @@ que não faz sentido sintetizar. Cinco abas:
   automática do que mudou (`src/ui/explanations.py`);
 - **Projeções**: distribuição prevista de arremessos por zona e FG%
   esperado por zona, treinados com um Ridge por zona (participação e
-  eficiência) sobre os jogos de todos os jogadores já coletados — mesma
-  arquitetura EWMA sem vazamento e defesa por adversário com média
-  expansiva já usada no modelo de jogadores. Minutos e FGA continuam vindo
-  do modelo de jogadores (aba "Projeções" de "Jogadores"); este modelo só
-  decompõe o FGA em zona × eficiência. Validado por walk-forward: o MAE de
-  pontos de bola-de-quadra fica bem abaixo do MAE de prever a média
-  constante (ver "Qualidade do Modelo").
+  eficiência) sobre os jogos de todos os jogadores já coletados. A
+  participação usa a média móvel recente do jogador; o acerto usa o acumulado
+  dele, puxado para a liga quando há poucos arremessos, e o treino pesa cada
+  jogo pelos arremessos na zona. A defesa do adversário entra como média dos
+  jogos anteriores. Minutos e FGA continuam vindo do modelo de jogadores (aba
+  "Projeções" de "Jogadores"); este modelo só decompõe o FGA em zona ×
+  eficiência. Medido em 2026-12-25 (6.137 atuações, retreino diário): erro
+  médio de 2,6 pontos de quadra com os arremessos reais do jogo e 4,2 com a
+  média dos últimos 10 jogos. A divisão por zona empata com "arremessos ×
+  pontos por arremesso do jogador", e a defesa muda a conta em cerca de 0,1
+  ponto.
 
 > Free throw fica de fora inteiramente: o `ShotChartDetail` só traz
 > arremessos de quadra (`context_measure_simple="FGA"`). O índice NAPS, a

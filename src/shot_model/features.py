@@ -10,7 +10,7 @@ from sklearn.preprocessing import StandardScaler
 
 from ..player_features import DEFAULT_REST_DAYS, EMA_HALFLIFE_SLOW
 from ..shot_features import ZONES, add_shot_value
-from .config import ZONE_FG_PCT_PRIOR, ZONE_SHARE_PRIOR
+from .config import PLAYER_FG_PCT_PRIOR_ATTEMPTS, ZONE_FG_PCT_PRIOR, ZONE_SHARE_PRIOR
 
 
 def _regression_pipeline() -> Pipeline:
@@ -22,7 +22,17 @@ def _share_features(zone: str) -> list[str]:
 
 
 def _efficiency_features(zone: str) -> list[str]:
-    return [f"fgpct_avg10_{zone}", f"defense_fgpct_allowed_avg_{zone}", "games_since_trade", "rest_days"]
+    return [f"fgpct_to_date_{zone}", f"defense_fgpct_allowed_avg_{zone}", "games_since_trade", "rest_days"]
+
+
+def shrunk_fg_pct(makes, attempts, zone: str):
+    """Acerto do jogador na zona, puxado para o da liga quando há poucos arremessos.
+
+    Soma cestas e arremessos em vez de fazer a média do FG% de cada jogo: um jogo de 1 em 1 não pode
+    valer tanto quanto um de 5 em 10.
+    """
+    prior = PLAYER_FG_PCT_PRIOR_ATTEMPTS
+    return (makes + prior * ZONE_FG_PCT_PRIOR[zone]) / (attempts + prior)
 
 
 def build_zone_game_table(shots: pd.DataFrame) -> pd.DataFrame:
@@ -92,13 +102,11 @@ def _assign_zone_team_stints(zone_games: pd.DataFrame) -> pd.DataFrame:
 
 
 def _per_player_zone_rolling(group: pd.DataFrame) -> pd.DataFrame:
-    """Médias móveis exponenciais por zona, sem vazamento (`shift(1)` antes do `ewm`).
+    """Participação recente e acerto acumulado por zona, sem vazamento (`shift(1)`).
 
-    `share_avg10_<zona>` usa todos os jogos (participação é 0 num jogo sem
-    tentativa ali). `fgpct_avg10_<zona>` usa `ignore_na=True`: jogos sem
-    tentativa naquela zona viram `NaN` em `fg_pct_<zona>` e são pulados no
-    peso da média, em vez de contar como "0% de aproveitamento" ou quebrar o
-    espaçamento temporal da EWM.
+    `share_avg10_<zona>` é uma média móvel exponencial de todos os jogos
+    (participação é 0 num jogo sem tentativa ali). `fgpct_to_date_<zona>` é o
+    acerto acumulado até o jogo anterior (`shrunk_fg_pct`).
     """
     group = group.sort_values("game_date").copy()
     group["rest_days"] = (group["game_date"] - group["game_date"].shift(1)).dt.days
@@ -106,17 +114,15 @@ def _per_player_zone_rolling(group: pd.DataFrame) -> pd.DataFrame:
         group[f"share_avg10_{zone}"] = (
             group[f"share_{zone}"].shift(1).ewm(halflife=EMA_HALFLIFE_SLOW, min_periods=1).mean()
         )
-        group[f"fgpct_avg10_{zone}"] = (
-            group[f"fg_pct_{zone}"]
-            .shift(1)
-            .ewm(halflife=EMA_HALFLIFE_SLOW, min_periods=1, ignore_na=True)
-            .mean()
+        before = group[[f"makes_{zone}", f"attempts_{zone}"]].cumsum().shift(1, fill_value=0)
+        group[f"fgpct_to_date_{zone}"] = shrunk_fg_pct(
+            before[f"makes_{zone}"], before[f"attempts_{zone}"], zone
         )
     return group
 
 
 def add_zone_rolling_features(zone_games: pd.DataFrame) -> pd.DataFrame:
-    """Adiciona `share_avg10_<zona>`/`fgpct_avg10_<zona>`/`games_since_trade`/`rest_days`.
+    """Adiciona `share_avg10_<zona>`/`fgpct_to_date_<zona>`/`games_since_trade`/`rest_days`.
 
     Tendência própria do jogador até aquele jogo (sem vazamento) — metade da
     entrada dos modelos de zona; a outra metade é a defesa do adversário
@@ -132,7 +138,6 @@ def add_zone_rolling_features(zone_games: pd.DataFrame) -> pd.DataFrame:
 
     for zone in ZONES:
         games[f"share_avg10_{zone}"] = games[f"share_avg10_{zone}"].fillna(ZONE_SHARE_PRIOR[zone])
-        games[f"fgpct_avg10_{zone}"] = games[f"fgpct_avg10_{zone}"].fillna(ZONE_FG_PCT_PRIOR[zone])
 
     return games.sort_values("game_date").reset_index(drop=True)
 

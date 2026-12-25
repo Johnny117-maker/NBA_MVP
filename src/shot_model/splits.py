@@ -24,12 +24,15 @@ def walk_forward_boundaries(dates: pd.Series, n_folds: int, min_train_games: int
     """Posições de corte do walk-forward, sem repartir uma data entre dois folds.
 
     Cada corte intermediário avança até o fim da data da última linha de treino,
-    de modo que o treino nunca fica menor que `min_train_games`. `dates` precisa
-    estar ordenado.
+    de modo que o treino nunca fica menor que `min_train_games`. O primeiro treino
+    leva pelo menos duas datas, porque `train_zone_models` separa uma para teste:
+    na estreia da temporada, um dia só já passa de `min_train_games`. `dates`
+    precisa estar ordenado.
     """
     values = pd.to_datetime(dates).dt.normalize().to_numpy()
     total = len(values)
-    raw = np.linspace(min_train_games, total, n_folds + 1, dtype=int)
+    second_date = int(np.searchsorted(values, values[0], side="right")) + 1
+    raw = np.linspace(max(min_train_games, second_date), total, n_folds + 1, dtype=int)
     return [
         total if cut >= total else int(np.searchsorted(values, values[cut - 1], side="right"))
         for cut in raw

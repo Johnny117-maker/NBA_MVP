@@ -6,6 +6,7 @@ import pytest
 
 from src.shot_features import THREE_POINT_ZONES, ZONES
 from src.shot_model import (
+    PLAYER_FG_PCT_PRIOR_ATTEMPTS,
     ZONE_FG_PCT_PRIOR,
     ZONE_SHARE_PRIOR,
     add_opponent_zone_defense_features,
@@ -229,10 +230,32 @@ def test_zone_features_of_past_games_ignore_future_games(synthetic_shots):
     feature_columns = [
         column
         for column in baseline.columns
-        if column.startswith(("share_avg10_", "fgpct_avg10_", "defense_"))
+        if column.startswith(("share_avg10_", "fgpct_to_date_", "defense_"))
     ]
     assert feature_columns
     pd.testing.assert_frame_equal(baseline[feature_columns], original_games[feature_columns])
+
+
+def test_player_fg_pct_counts_shots_not_games(synthetic_shots):
+    """1 em 1 num jogo e 2 em 9 no outro são 3 em 10, não a média entre 100% e 22%."""
+    zone = "Restricted Area"
+    template = synthetic_shots.iloc[[0]].assign(
+        player_id=99, shot_zone_basic=zone, shot_type="2PT Field Goal", shot_made=False
+    )
+    games = []
+    for day, made, attempts in ((1, 1, 1), (3, 2, 9), (5, 4, 4)):
+        game = pd.concat([template] * attempts, ignore_index=True)
+        game["game_id"], game["game_date"] = f"P{day}", pd.Timestamp(2024, 1, day)
+        game["shot_made"] = [i < made for i in range(attempts)]
+        games.append(game)
+    shots = pd.concat(games, ignore_index=True)
+    table = add_zone_model_features(shots)
+
+    weight, prior = PLAYER_FG_PCT_PRIOR_ATTEMPTS, ZONE_FG_PCT_PRIOR[zone]
+    expected = [prior, (1 + weight * prior) / (1 + weight), (3 + weight * prior) / (10 + weight)]
+    assert table[f"fgpct_to_date_{zone}"].tolist() == pytest.approx(expected)  # sem o próprio jogo
+    live = live_zone_snapshot(table, 99, None, shots)
+    assert live[f"fgpct_to_date_{zone}"].iloc[0] == pytest.approx((7 + weight * prior) / (14 + weight))
 
 
 def test_zone_priors_cover_every_zone_and_are_valid_probabilities():
@@ -271,6 +294,19 @@ def test_walk_forward_boundaries_never_split_a_date(zone_games_with_features):
         assert dates.iloc[cut - 1] < dates.iloc[cut]
 
 
+def test_walk_forward_first_training_has_two_dates_when_opening_day_is_big(zone_games_with_features):
+    """Com a liga inteira, a estreia já passa do mínimo de linhas; o treino precisa de duas datas."""
+    games = zone_games_with_features.sort_values("game_date").reset_index(drop=True)
+    games.loc[:39, "game_date"] = games["game_date"].iloc[0]
+    first_date_after = games["game_date"].iloc[40]
+
+    boundaries = walk_forward_boundaries(games["game_date"], n_folds=2, min_train_games=30)
+
+    assert games["game_date"].iloc[boundaries[0] - 1] == first_date_after
+    result = walk_forward_evaluate_zone_models(games, n_folds=2, min_train_games=30)
+    assert result["aggregate"]["n_folds"] == 2
+
+
 def test_walk_forward_folds_start_after_the_last_training_date(zone_games_with_features):
     result = walk_forward_evaluate_zone_models(zone_games_with_features, n_folds=4, min_train_games=30)
     ordered = zone_games_with_features.sort_values("game_date").reset_index(drop=True)
@@ -287,6 +323,23 @@ def test_train_zone_models_raises_with_too_few_games():
     tiny = pd.DataFrame({"game_date": pd.to_datetime(["2024-01-01"] * 5)})
     with pytest.raises(ValueError):
         train_zone_models(tiny)
+
+
+def test_efficiency_model_weighs_games_by_attempts(zone_games_with_features):
+    """Metade dos jogos é 1 em 1 e metade 4 em 10: o acerto é ~45% (5 em 11), não ~70%."""
+    zone = "Restricted Area"
+    games = zone_games_with_features.sort_values("game_date").reset_index(drop=True)
+    single = np.arange(len(games)) % 2 == 0
+    games[f"attempts_{zone}"] = np.where(single, 1, 10)
+    games[f"makes_{zone}"] = np.where(single, 1, 4)
+    games[f"fg_pct_{zone}"] = games[f"makes_{zone}"] / games[f"attempts_{zone}"]
+
+    bundle = train_zone_models(games)
+    predicted = predict_zone_distribution(bundle, games)
+    predicted = predicted.loc[predicted["shot_zone_basic"].eq(zone), "predicted_fg_pct"]
+
+    assert predicted.mean() == pytest.approx(5 / 11, abs=0.05)
+    assert bundle.league_avg_fg_pct[zone] == pytest.approx(5 / 11, abs=0.01)
 
 
 def test_predicted_shares_sum_to_one_and_reflect_player_profile(zone_games_with_features):

@@ -214,9 +214,9 @@ def leakage_probes() -> dict:
             "after_appending_future": float(extended["home_off_rating"]),
         },
         "zone": {
-            "feature": "fgpct_avg10_Restricted Area",
-            "before": float(left["fgpct_avg10_Restricted Area"]),
-            "after_appending_future": float(right["fgpct_avg10_Restricted Area"]),
+            "feature": "fgpct_to_date_Restricted Area",
+            "before": float(left["fgpct_to_date_Restricted Area"]),
+            "after_appending_future": float(right["fgpct_to_date_Restricted Area"]),
         },
     }
 
