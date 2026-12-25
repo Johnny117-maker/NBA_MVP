@@ -73,10 +73,10 @@ HIT_RATE = {"window", "games", "over", "under", "push", "mean", "median"}
 RECENT_GAME_DETAIL = RECENT_GAME | {"is_home", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta"}
 QUOTE = {"side", "line", "odds", "bookmaker", "implied_probability", "fair_probability"}
 # web/src/components/shot-zones.tsx — ShotZones
-SHOTS = {"season", "games", "attempts", "zones", "opponent"}
+SHOTS = {"season", "games", "attempts", "zones", "opponent", "matchup_total"}
 ZONE = {
     "shot_zone_basic", "zone_label", "attempts", "makes", "points", "fg_pct", "frequency", "points_share",
-    "points_per_shot", "league_fg_pct", "diff_fg_pct", "shrunk_fg_pct",
+    "points_per_shot", "league_fg_pct", "diff_fg_pct", "shrunk_fg_pct", "points_per_game",
 }  # fmt: skip
 # web/src/app/props/page.tsx — Leader
 LEADER = {
@@ -200,7 +200,11 @@ def test_contrato_de_jogadores_e_times(client):  # noqa: F811
         _has(row, RECENT_GAME_DETAIL, "RecentGame (detalhe)")
     for row in detail["games"]:
         _has(row, RECENT_GAME_DETAIL | {"rest_days", "absent"}, "PlayerDetail.games")
-    _has(detail["filter_options"], {"opponents", "teammates", "past_seasons"}, "PlayerDetail.filter_options")
+    _has(
+        detail["filter_options"],
+        {"opponents", "teammates", "teams", "past_seasons"},
+        "PlayerDetail.filter_options",
+    )
     for row in detail["filter_options"]["teammates"]:
         _has(row, TEAMMATE, "PlayerDetail.filter_options.teammates")
     for row in client.get("/api/players/1", params={"market": "pts"}).json()["quotes"]:

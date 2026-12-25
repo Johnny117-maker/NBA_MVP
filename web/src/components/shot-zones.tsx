@@ -20,9 +20,13 @@ interface Zone {
   league_fg_pct: number;
   diff_fg_pct: number;
   shrunk_fg_pct: number;
+  points_per_game: number;
   attempts_against?: number | null;
   fg_pct_against?: number | null;
-  points_per_shot_against?: number | null;
+  points_per_game_against?: number | null;
+  league_points_per_game_against?: number | null;
+  /** Pontos por jogo que a defesa tende a somar (ou tirar) do jogador na zona. */
+  matchup_points?: number | null;
   rank?: number | null;
   teams?: number | null;
 }
@@ -33,20 +37,26 @@ interface ShotZonesData {
   attempts: number;
   zones: Zone[];
   opponent: string | null;
+  matchup_total: number | null;
 }
 
 // Meia quadra em décimos de pé, cesta em (0, 52,5) e linha de fundo no topo (medidas oficiais da NBA).
 const ARC = "A 237.5 237.5 0 0 0 220 142";
 const SHAPES: Record<string, { d: string; label: [number, number] }> = {
   "Above the Break 3": { d: "M -250 0 H 250 V 345 H -250 Z", label: [0, 318] },
-  "Mid-Range": { d: `M -220 0 V 142 ${ARC} V 0 Z`, label: [0, 238] },
+  "Mid-Range": { d: `M -220 0 V 142 ${ARC} V 0 Z`, label: [-150, 150] },
   "Left Corner 3": { d: "M -250 0 H -220 V 142 H -250 Z", label: [-235, 80] },
   "Right Corner 3": { d: "M 220 0 H 250 V 142 H 220 Z", label: [235, 80] },
   "In The Paint (Non-RA)": { d: "M -80 0 H 80 V 190 H -80 Z", label: [0, 150] },
-  "Restricted Area": { d: "M -40 0 V 52.5 A 40 40 0 0 0 40 52.5 V 0 Z", label: [0, 62] },
+  "Restricted Area": { d: "M -40 0 V 52.5 A 40 40 0 0 0 40 52.5 V 0 Z", label: [0, 74] },
 };
 
-type Mode = "jogador" | "defesa";
+type Mode = "confronto" | "jogador" | "defesa";
+
+const FULL_COLOR_POINTS = 0.5; // efeito por jogo numa zona que já pinta a cor cheia
+
+/** Arredonda antes de formatar, para um efeito mínimo não aparecer como "-0,0". */
+const effect = (value: number, digits: number) => signed(Number(value.toFixed(digits)) || 0, digits);
 
 /** Cor da zona: verde favorece o arremessador, vermelho desfavorece; a força segue o tamanho da diferença. */
 function zoneFill(zone: Zone | undefined, mode: Mode): string {
@@ -55,6 +65,10 @@ function zoneFill(zone: Zone | undefined, mode: Mode): string {
   if (mode === "jogador") {
     // FG% suavizado (puxado para a liga em amostra pequena) contra a liga: ±10 p.p. = cor cheia.
     score = (zone.shrunk_fg_pct - zone.league_fg_pct) / 0.1;
+  } else if (mode === "confronto") {
+    // Efeito que aparece como 0,0 fica neutro: cor ali sugeriria uma vantagem que não existe.
+    if (zone.matchup_points == null || effect(zone.matchup_points, 1) === effect(0, 1)) return "var(--muted)";
+    score = zone.matchup_points / FULL_COLOR_POINTS;
   } else {
     if (zone.rank == null || !zone.teams || zone.teams < 2) return "var(--muted)";
     score = 1 - (2 * (zone.rank - 1)) / (zone.teams - 1); // rank 1 = +1, último = −1
@@ -86,11 +100,17 @@ function Court({ zones, mode }: { zones: Map<string, Zone>; mode: Mode }) {
         if (!zone) return null;
         const corner = key.includes("Corner");
         const [x, y] = shape.label;
+        const [top, bottom] =
+          mode === "confronto"
+            ? [num(zone.points_per_game), zone.matchup_points != null ? effect(zone.matchup_points, 1) : "—"]
+            : mode === "defesa"
+              ? [zone.points_per_game_against != null ? num(zone.points_per_game_against) : "—", zone.rank != null ? `${zone.rank}º` : "—"]
+              : [pct(zone.frequency, 0), pct(zone.fg_pct, 0)];
         return (
-          <text key={key} x={x} y={y} textAnchor="middle" fontSize={corner ? 11 : 14} fill="var(--foreground)" fontWeight={600}>
-            <tspan x={x}>{pct(zone.frequency, 0)}</tspan>
-            <tspan x={x} dy={corner ? 13 : 16} fontSize={corner ? 10 : 12} fontWeight={400}>
-              {mode === "defesa" && zone.rank != null ? `#${zone.rank}` : pct(zone.fg_pct, 0)}
+          <text key={key} x={x} y={y} textAnchor="middle" fontSize={corner ? 13 : 18} fill="var(--foreground)" fontWeight={600}>
+            <tspan x={x}>{top}</tspan>
+            <tspan x={x} dy={corner ? 14 : 17} fontSize={corner ? 12 : 15} fontWeight={400}>
+              {bottom}
             </tspan>
           </text>
         );
@@ -100,7 +120,7 @@ function Court({ zones, mode }: { zones: Map<string, Zone>; mode: Mode }) {
 }
 
 export function ShotZones({ playerId, opponent }: { playerId: number; opponent: string | null }) {
-  const [mode, setMode] = useState<Mode>("jogador");
+  const [chosen, setMode] = useState<Mode>("confronto");
   const query = `/api/players/${playerId}/shots${opponent ? `?opponent=${opponent}` : ""}`;
   const { data, error, loading, reload } = useApi<ShotZonesData>(query);
 
@@ -109,6 +129,7 @@ export function ShotZones({ playerId, opponent }: { playerId: number; opponent: 
   if (!data.zones.length) return <p className="text-sm text-muted-foreground">Sem arremessos coletados para este jogador.</p>;
   const zones = new Map(data.zones.map((z) => [z.shot_zone_basic, z]));
   const hasDefense = data.opponent != null && data.zones.some((z) => z.rank != null);
+  const mode = hasDefense ? chosen : "jogador";
 
   return (
     <div className="space-y-3">
@@ -120,6 +141,7 @@ export function ShotZones({ playerId, opponent }: { playerId: number; opponent: 
           <div className="flex rounded-lg border border-border p-0.5" role="radiogroup" aria-label="Cor das zonas">
             {(
               [
+                ["confronto", "Confronto"],
                 ["jogador", "Jogador vs liga"],
                 ["defesa", `Defesa ${data.opponent}`],
               ] as const
@@ -137,20 +159,30 @@ export function ShotZones({ playerId, opponent }: { playerId: number; opponent: 
           </div>
         )}
       </div>
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,28rem)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
         <div className="space-y-1">
           <Court zones={zones} mode={mode} />
           <p className="text-xs text-muted-foreground">
             {mode === "jogador"
               ? "Número de cima: % das tentativas na zona. De baixo: FG%. Verde = acima da liga (FG% suavizado pela amostra)."
-              : `Número de baixo: posição da defesa de ${data.opponent} em pontos cedidos por arremesso na zona (#1 = cede mais). Verde favorece o arremessador.`}
+              : mode === "defesa"
+                ? `Número de cima: pontos que ${data.opponent} cede por jogo na zona. De baixo: posição na liga (1º = cede mais). Verde favorece o arremessador.`
+                : `Número de cima: pontos do jogador por jogo na zona. De baixo: quanto a defesa de ${data.opponent} tende a somar ou tirar ali.`}
           </p>
+          {hasDefense && data.matchup_total != null && (
+            <p className="text-sm">
+              Efeito somado da defesa: <strong className="tabular">{effect(data.matchup_total, 1)} pts por jogo</strong>
+              <span className="block text-xs text-muted-foreground">
+                Só arremessos, sem lances livres. É um ajuste pequeno, já reduzido pela amostra, e não entra na projeção.
+              </span>
+            </p>
+          )}
         </div>
         <div className="overflow-x-auto rounded-lg border border-border">
           <table className="tabular w-full text-xs whitespace-nowrap">
             <thead>
               <tr className="border-b border-border text-muted-foreground">
-                {["Zona", "Tent.", "Conv.", "FG%", "Liga", "% pontos", ...(hasDefense ? [`Cede ${data.opponent}`] : [])].map((h, i) => (
+                {["Zona", "Conv./Tent.", "FG%", "Liga", "% pts", ...(hasDefense ? [`${data.opponent} cede`, "Efeito"] : [])].map((h, i) => (
                   <th key={h} className={cn("px-2 py-1.5 font-medium", i ? "text-right" : "text-left")}>
                     {h}
                   </th>
@@ -161,8 +193,9 @@ export function ShotZones({ playerId, opponent }: { playerId: number; opponent: 
               {data.zones.map((z) => (
                 <tr key={z.shot_zone_basic} className="border-b border-border/60 last:border-0">
                   <td className="px-2 py-1.5">{z.zone_label}</td>
-                  <td className="px-2 py-1.5 text-right">{z.attempts}</td>
-                  <td className="px-2 py-1.5 text-right">{z.makes}</td>
+                  <td className="px-2 py-1.5 text-right">
+                    {z.makes}/{z.attempts}
+                  </td>
                   <td className={cn("px-2 py-1.5 text-right font-medium", z.diff_fg_pct >= 0 ? "text-positive" : "text-negative")}>
                     {pct(z.fg_pct, 0)}
                   </td>
@@ -171,9 +204,12 @@ export function ShotZones({ playerId, opponent }: { playerId: number; opponent: 
                   </td>
                   <td className="px-2 py-1.5 text-right">{pct(z.points_share, 0)}</td>
                   {hasDefense && (
-                    <td className="px-2 py-1.5 text-right">
-                      {z.points_per_shot_against != null ? `${num(z.points_per_shot_against, 2)} pts/arr. · #${z.rank}/${z.teams}` : "—"}
-                    </td>
+                    <>
+                      <td className="px-2 py-1.5 text-right" title={`Pontos por jogo na zona, posição entre ${z.teams} times (1º = cede mais). Média da liga: ${num(z.league_points_per_game_against)}`}>
+                        {z.points_per_game_against != null ? `${num(z.points_per_game_against)} · ${z.rank}º` : "—"}
+                      </td>
+                      <td className="px-2 py-1.5 text-right font-medium">{z.matchup_points != null ? effect(z.matchup_points, 2) : "—"}</td>
+                    </>
                   )}
                 </tr>
               ))}

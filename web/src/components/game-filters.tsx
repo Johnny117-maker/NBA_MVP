@@ -14,6 +14,8 @@ export interface GameFilterState {
 
 export interface FilterOptions {
   opponents: string[];
+  /** Todos os times da liga, menos o do jogador. */
+  teams: string[];
   /** Temporadas anteriores disponíveis neste computador. */
   past_seasons: number;
   teammates: { player_id: number; player_name: string; missed: number; minutes: number }[];

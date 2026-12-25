@@ -108,7 +108,14 @@ def test_zonas_do_jogador_contra_liga_e_defesa(client, monkeypatch):  # noqa: F8
     assert rim["points_share"] == pytest.approx(6 / 9)
     assert rim["league_fg_pct"] == pytest.approx(3 / 8)  # 8 tentativas no aro na base, 3 certas
     assert (rim["rank"], rim["teams"]) == (1, 2)
+    # Aro: Boston cede 6 pontos em 3 jogos (2,0) e a liga 6 em 6 (1,0): +100%, encolhido por 3/(3 + 20).
+    assert rim["points_per_game_against"] == pytest.approx(2.0)
+    assert rim["defense_index"] == pytest.approx(3 / 23)
+    assert rim["matchup_points"] == pytest.approx(6 / 3 * 3 / 23)  # 2 pontos por jogo do jogador no aro
+    assert data["matchup_total"] == pytest.approx(rim["matchup_points"])  # três: defesa sem amostra
+    assert zones["Above the Break 3"]["matchup_points"] is None
     assert zones["Above the Break 3"]["points"] == 3
     # Sem adversário válido não há colunas de defesa; jogador sem arremessos devolve vazio.
-    assert "rank" not in client.get("/api/players/1/shots", params={"opponent": "XXX"}).json()["zones"][0]
+    unknown = client.get("/api/players/1/shots", params={"opponent": "XXX"}).json()
+    assert "rank" not in unknown["zones"][0] and unknown["matchup_total"] is None
     assert client.get("/api/players/999/shots").json()["zones"] == []

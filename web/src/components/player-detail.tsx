@@ -57,6 +57,7 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
   const [lineText, setLineText] = useState("");
   const [windowKey, setWindowKey] = useState("L15");
   const [filters, setFilters] = useState(NO_FILTERS);
+  const [chosenDefense, setChosenDefense] = useState<string | null>(null);
   const parsedLine = Number(lineText.replace(",", "."));
   const line = lineText && Number.isFinite(parsedLine) ? parsedLine : null;
   const query = `/api/players/${playerId}?market=${market}${line !== null ? `&line=${line}` : ""}${filterQuery(filters)}`;
@@ -66,6 +67,7 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
   if (!data) return loading ? <LoadingGrid rows={2} /> : null;
   const p = data.projection;
   const profile = data.profile;
+  const defense = chosenDefense ?? data.opponent;
   const rateLine = p?.line ?? line;
   const size = WINDOW_SIZE[windowKey];
   const shown = size == null ? data.games : data.games.slice(-size);
@@ -226,19 +228,33 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
         arredondada + 0,5).
       </p>
 
-      <div className="space-y-2 border-t border-border pt-4">
+      <label className="flex flex-wrap items-center gap-2 border-t border-border pt-4 text-sm">
+        Comparar com a defesa de
+        <select value={defense ?? ""} onChange={(e) => setChosenDefense(e.target.value)} className="rounded-lg border border-input bg-background px-2.5 py-1.5 text-sm">
+          {!data.opponent && <option value="">Escolha um time</option>}
+          {data.filter_options.teams.map((team) => (
+            <option key={team} value={team}>
+              {team}
+              {team === data.opponent ? " (hoje)" : ""}
+            </option>
+          ))}
+        </select>
+        <span className="text-xs text-muted-foreground">Vale para zonas, tipos de jogada e jogadores semelhantes.</span>
+      </label>
+
+      <div className="space-y-2">
         <h3 className="text-sm font-semibold">Zonas de arremesso</h3>
-        <ShotZones playerId={data.player_id} opponent={data.opponent} />
+        <ShotZones playerId={data.player_id} opponent={defense} />
       </div>
 
       <div className="space-y-2 border-t border-border pt-4">
         <h3 className="text-sm font-semibold">Tipos de jogada</h3>
-        <PlayTypes playerId={data.player_id} opponent={data.opponent} />
+        <PlayTypes playerId={data.player_id} opponent={defense} />
       </div>
 
       <div className="space-y-2 border-t border-border pt-4">
         <h3 className="text-sm font-semibold">Jogadores semelhantes</h3>
-        <SimilarPlayers playerId={data.player_id} market={market} marketLabel={data.market_label} opponent={data.opponent} />
+        <SimilarPlayers playerId={data.player_id} market={market} marketLabel={data.market_label} opponent={defense} />
       </div>
     </div>
   );

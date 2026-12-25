@@ -328,6 +328,29 @@ def opponent_zone_defense(shots: pd.DataFrame) -> pd.DataFrame:
     return grouped[_OPPONENT_DEFENSE_COLUMNS]
 
 
+# Jogos de "prior" ao comparar a defesa com a liga: com ~30 jogos por time, metades aleatórias da temporada
+# 2026-27 dão confiabilidade média de ~0,57 para pontos cedidos por jogo na zona, o que equivale a ~20 jogos.
+DEFENSE_PRIOR_GAMES = 20
+
+
+def add_points_allowed_per_game(defense: pd.DataFrame, shots: pd.DataFrame) -> pd.DataFrame:
+    """Pontos cedidos por jogo em cada zona e quanto isso foge da liga (`defense_index`: 0,10 = +10%).
+
+    Por jogo, e não por arremesso: medido em 2026-12-25, pontos por arremesso não se repete entre metades
+    da temporada nos cantos e na meia distância e não previu os jogos seguintes (inclinação 0,01); pontos
+    por jogo previu (0,81; IC 95% 0,38 a 1,26; 4.073 atuações). O índice já vem encolhido pela amostra.
+    """
+    games = shots.groupby("opponent")["game_id"].nunique()
+    data = defense.copy()
+    team_games = data["defending_team"].map(games)
+    data["points_per_game_against"] = data["points_against"] / team_games
+    league = data.groupby("shot_zone_basic")["points_against"].transform("sum") / games.sum()
+    data["league_points_per_game_against"] = league
+    ratio = data["points_per_game_against"] / league.where(league > 0)
+    data["defense_index"] = (ratio - 1) * team_games / (team_games + DEFENSE_PRIOR_GAMES)
+    return data
+
+
 def compare_to_opponent_defense(
     player_summary: pd.DataFrame, opponent_defense: pd.DataFrame, defending_team: str
 ) -> pd.DataFrame:

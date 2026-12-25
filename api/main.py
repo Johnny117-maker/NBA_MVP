@@ -363,6 +363,7 @@ def player(
                 "opponents": sorted({g["opponent"] for g in all_games}),
                 "past_seasons": len(past_years),
                 "teammates": teammates,
+                "teams": sorted(set(history["team"]) - {team}),
             },
             "projection": projection,
             "hit_rates": hit_rates(values, reference_line) if reference_line is not None else [],
@@ -377,7 +378,7 @@ MIN_ZONE_ATTEMPTS_AGAINST = 30  # abaixo disso a defesa na zona fica sem posiç�
 
 def _shot_reference(season: str) -> dict:
     """Referência da liga e defesa por zona na temporada, recalculadas só quando o banco muda."""
-    from src.shot_features import league_zone_rates, opponent_zone_defense
+    from src.shot_features import add_points_allowed_per_game, league_zone_rates, opponent_zone_defense
     from src.shot_storage import read_shots_for_zone_reference
 
     path = db_path()
@@ -386,10 +387,10 @@ def _shot_reference(season: str) -> dict:
     if cached is None:
         shots = read_shots_for_zone_reference(path)
         shots = shots.loc[shots["season"].eq(season)]
-        defense = opponent_zone_defense(shots)
+        defense = add_points_allowed_per_game(opponent_zone_defense(shots), shots)
         defense = defense.loc[defense["attempts_against"].ge(MIN_ZONE_ATTEMPTS_AGAINST)].copy()
-        by_zone = defense.groupby("shot_zone_basic")["points_per_shot_against"]
-        # 1 = defesa que mais cede pontos por arremesso na zona (a mais favorável ao arremessador).
+        by_zone = defense.groupby("shot_zone_basic")["points_per_game_against"]
+        # 1 = defesa que mais cede pontos por jogo na zona (a mais favorável ao arremessador).
         defense["rank"] = by_zone.rank(ascending=False, method="min")
         defense["teams"] = by_zone.transform("size")
         zone_counts = shots.groupby(["player_id", "shot_zone_basic"]).size().unstack(fill_value=0)
@@ -404,7 +405,10 @@ def _shot_reference(season: str) -> dict:
 
 @app.get("/api/players/{player_id}/shots")
 def player_shots(player_id: int, opponent: str | None = None) -> dict:
-    """Zonas de arremesso do jogador na temporada contra a liga e, se informado, a defesa do adversário."""
+    """Zonas de arremesso do jogador na temporada contra a liga e, se informado, a defesa do adversário.
+
+    `matchup_points`: pontos por jogo que essa defesa tende a somar (ou tirar) do jogador na zona.
+    """
     from src.nba_teams import TEAM_ABBREVIATION_TO_NAME
     from src.shot_features import compare_to_league, zone_summary
     from src.shot_storage import read_player_shots
@@ -412,23 +416,37 @@ def player_shots(player_id: int, opponent: str | None = None) -> dict:
     shots = read_player_shots(db_path(), player_id=player_id)
     team_name = TEAM_ABBREVIATION_TO_NAME.get(opponent or "")
     if shots.empty:
-        return {"season": None, "games": 0, "attempts": 0, "zones": [], "opponent": None}
+        return {
+            "season": None,
+            "games": 0,
+            "attempts": 0,
+            "zones": [],
+            "opponent": None,
+            "matchup_total": None,
+        }
     season = shots["season"].max()
     shots = shots.loc[shots["season"].eq(season)]
     reference = _shot_reference(season)
     zones = compare_to_league(zone_summary(shots), reference["league"])
     zones["points_share"] = zones["points"] / max(int(zones["points"].sum()), 1)
+    games = int(shots["game_id"].nunique())
+    zones["points_per_game"] = zones["points"] / games
+    matchup_total = None
     if team_name:
         defense = reference["defense"].drop(columns="zone_label")
         rows = defense.loc[defense["defending_team"].eq(team_name)].drop(columns="defending_team")
         zones = zones.merge(rows, on="shot_zone_basic", how="left")
+        zones["matchup_points"] = zones["points_per_game"] * zones["defense_index"]
+        if zones["matchup_points"].notna().any():
+            matchup_total = float(zones["matchup_points"].sum())
     return clean(
         {
             "season": season,
-            "games": int(shots["game_id"].nunique()),
+            "games": games,
             "attempts": int(len(shots)),
             "zones": zones.drop(columns=["avg_distance"]).to_dict("records"),
             "opponent": opponent if team_name else None,
+            "matchup_total": matchup_total,
         }
     )
 
