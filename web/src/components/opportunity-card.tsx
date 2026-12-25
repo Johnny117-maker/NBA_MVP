@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Check, ClipboardList, Clock, Layers, Plus } from "lucide-react";
+import { AlertTriangle, Check, ClipboardList, Clock, Layers, Plus, Target } from "lucide-react";
 import { useState } from "react";
 
 import { LineVsProjection, Sparkline } from "@/components/charts";
@@ -92,9 +92,14 @@ export function OpportunityCard({ card, compact = false }: { card: Card; compact
   const evTone = card.expected_value === null ? undefined : card.expected_value > 0 ? "positive" : "negative";
 
   return (
-    <article className={cn("flex flex-col gap-4 rounded-xl border bg-card p-4 transition-colors hover:border-foreground/20", style.ring)}>
+    <article className={cn("flex flex-col gap-4 rounded-xl border bg-card p-4 transition-colors hover:border-foreground/20", card.top_pick ? "border-primary/60" : style.ring)}>
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0">
+          {card.top_pick && (
+            <p className="mb-1 inline-flex items-center gap-1 rounded-full border border-primary/50 bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">
+              <Target className="size-3" aria-hidden /> Maior chance
+            </p>
+          )}
           <p className="text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
             {card.market_label} · {card.matchup}
           </p>
@@ -126,6 +131,15 @@ export function OpportunityCard({ card, compact = false }: { card: Card; compact
         </p>
       )}
 
+      {card.hit_probability != null && (
+        <p
+          className="-mb-2 flex items-baseline justify-between gap-2 text-sm"
+          title={card.bet_type === "player" ? "Média da probabilidade do modelo com a do mercado sem margem" : "Probabilidade do mercado sem margem"}
+        >
+          <span className="text-muted-foreground">Chance de acerto</span>
+          <strong className="tabular text-2xl font-semibold">{pct(card.hit_probability)}</strong>
+        </p>
+      )}
       <div className="grid grid-cols-4 gap-2 rounded-lg bg-background/50 p-3">
         <Metric
           label="Prob. estimada"
@@ -134,7 +148,7 @@ export function OpportunityCard({ card, compact = false }: { card: Card; compact
         />
         <Metric label="Prob. implícita" value={pct(card.implied_probability)} hint="1 ÷ odd (inclui a margem da casa)" />
         <Metric label="Edge" value={pp(card.edge)} tone={card.edge === null ? undefined : card.edge > 0 ? "positive" : "negative"} />
-        <Metric label="EV" value={signedPct(card.expected_value)} tone={evTone} hint="Retorno esperado por unidade: p × odd − 1" />
+        <Metric label="EV (valor)" value={signedPct(card.expected_value)} tone={evTone} hint="Informação de valor, não de chance: retorno esperado por unidade, p × odd − 1" />
       </div>
       {card.model && card.bet_type === "player" && (
         <p className="-mt-2 text-xs text-muted-foreground" title={card.model.version}>
@@ -187,7 +201,9 @@ export function OpportunityCard({ card, compact = false }: { card: Card; compact
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-        <GradeBadge grade={card.grade} />
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          Valor: <GradeBadge grade={card.grade} />
+        </span>
         <ConfidenceBadge level={card.confidence} />
       </div>
       {(card.risks.length > 0 || card.reasons.length > 0) && (

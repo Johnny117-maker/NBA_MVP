@@ -126,6 +126,78 @@ def test_jogador_fora_e_evitar_mesmo_com_valor():
     )
 
 
+def test_regras_que_tiram_das_indicacoes_do_dia():
+    assert grading.hard_excluded(_ctx(), "Under", 19.0, 17.5)  # Under com projeção acima da linha
+    assert not grading.hard_excluded(_ctx(), "Under", 16.0, 17.5)
+    assert grading.hard_excluded(_ctx(injury_status="Fora"), "Over", 19.0, 17.5)
+    assert grading.hard_excluded(_ctx(season_games=4), "Over", 19.0, 17.5)
+    # EV negativo dá "Evitar aposta", mas não tira da lista: a indicação é pela chance de acerto.
+    p, odds = 0.6, 1.5
+    assert grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx()).grade == grading.AVOID
+    assert not grading.hard_excluded(_ctx(), "Over", 19.0, 17.5)
+
+
+def _pick(player_id, market, hit, eligible=True, side="Over", line=17.5, game_key="g1", odds=1.8):
+    return dict(
+        odds=odds,
+        game_key=game_key,
+        player_id=player_id,
+        market=market,
+        side=side,
+        line=line,
+        hit_probability=hit,
+        top_pick_eligible=eligible,
+        grade=grading.NO_EDGE,
+    )
+
+
+def test_indicacoes_uma_linha_por_jogador_e_mercado_e_no_maximo_dez():
+    cards = [
+        _pick(1, "pts", 0.70, line=15.5),
+        _pick(1, "pts", 0.65, line=17.5),  # linha alternativa do mesmo prop
+        _pick(1, "pts", 0.60, side="Under"),
+        _pick(1, "reb", 0.62),
+        _pick(2, "pts", 0.99, eligible=False),  # jogador fora, Under contra a projeção...
+        _pick(None, "moneyline", 0.88, game_key="g3", odds=1.12),  # favorito abaixo da odd mínima
+        _pick(None, "total", 0.55, side="Over", game_key="g2"),
+        _pick(None, "total", 0.54, side="Under", game_key="g2"),  # outro lado do mesmo jogo
+    ]
+    picks = grading.select_top_picks(cards)
+    assert [(c["player_id"], c["market"], c["hit_probability"]) for c in picks] == [
+        (1, "pts", 0.70),
+        (1, "reb", 0.62),
+        (None, "total", 0.55),
+    ]
+    many = [_pick(i, "pts", 0.5 + i / 100) for i in range(15)]
+    top = grading.select_top_picks(many)
+    assert len(top) == grading.MAX_TOP_PICKS == 10
+    assert [c["player_id"] for c in top] == list(range(14, 4, -1))
+
+
+def test_chance_de_acerto_em_mercado_de_jogo_e_so_o_mercado():
+    from src.betting.service import _game_card
+    from src.live_types import LiveGame
+
+    game = LiveGame("x", "teste", "2026-12-25", "2026-27", "HOM", "AWY", "pre", "2026-12-25T00:00Z")
+    projection = dict(
+        home_win_probability=0.8,
+        away_win_probability=0.2,
+        margin=6.0,
+        total=220.0,
+        margin_sigma=12.0,
+        total_sigma=15.0,
+    )
+    quote = dict(
+        market="total", team="HOM", side="Over", line=210.5, odds=1.9, bookmaker="Casa", fair_probability=0.48
+    )
+    card = _game_card(game, projection, quote, _ctx(), None)
+    assert card["probability"] > 0.7 and card["hit_probability"] == 0.48
+    no_fair = _game_card(game, projection, quote | {"fair_probability": None}, _ctx(), None)
+    assert no_fair["hit_probability"] == pytest.approx(1 / 1.9 / 1.047)  # sem o outro lado: margem típica
+    under = _game_card(game, projection, quote | {"side": "Under"}, _ctx(), None)
+    assert not under["top_pick_eligible"]  # total projetado 220 acima da linha
+
+
 def test_confianca_estatistica_nao_e_probabilidade():
     assert grading.statistical_confidence(_ctx(season_games=3)) == "Baixa"
     assert grading.statistical_confidence(_ctx()) == "Alta"
@@ -381,14 +453,17 @@ def test_banco_antigo_ganha_coluna_origin_sem_perder_apostas(tmp_path):
         grade="Boa oportunidade",
         stake=1.0,
     )
-    assert tracker.add_auto_bets(path, [pick, pick]) == 1
-    assert tracker.add_auto_bets(path, [pick | {"line": 21.5}]) == 0  # linha mudou: a 1ª vale
+    assert tracker.add_auto_bets(path, [pick, pick], 10) == 1
+    assert tracker.add_auto_bets(path, [pick | {"line": 21.5}], 10) == 0  # linha mudou: a 1ª vale
+    assert tracker.add_auto_bets(path, [pick | {"side": "Under"}], 10) == 0  # outra consulta virou o lado
+    others = [pick | {"game_key": f"g{i}"} for i in range(5)]
+    assert tracker.add_auto_bets(path, others, 3) == 2  # teto do dia conta o que já foi gravado
     bets = tracker.list_bets(path)
-    assert list(bets["kind"]) == ["simulado", tracker.AUTO_KIND]
-    assert len(tracker.list_bets(path, tracker.AUTO_KIND)) == 1
+    assert list(bets["kind"]) == ["simulado", *[tracker.AUTO_KIND] * 3]
+    assert len(tracker.list_bets(path, tracker.AUTO_KIND)) == 3
     focused = tracker.metrics(bets, focus=tracker.AUTO_KIND)
     assert set(focused["by_kind"]) == {"simulado", tracker.AUTO_KIND}
-    assert [row["bets"] for row in focused["by_market"]] == [1]
+    assert [row["bets"] for row in focused["by_market"]] == [3]
 
 
 def test_tracker_nao_liquida_o_dia_de_hoje(tmp_path):
@@ -531,3 +606,24 @@ def test_provisional_player_id_settles_by_the_official_id_after_reconciliation(t
     db.close()
     assert service._player_aliases(path) == {-1: 1628}
     assert service._player_aliases(tmp_path / "nao-existe.db") == {}
+
+
+def test_moneyline_e_spread_ganham_probabilidade_sem_margem_do_adversario():
+    from src.betting.service import _best_quotes
+
+    def q(market, team, side, line, odds, book="Casa"):
+        return dict(market=market, team=team, side=side, line=line, odds=odds, bookmaker=book)
+
+    quotes = [
+        q("moneyline", "HOM", "win", None, 1.5),
+        q("moneyline", "AWY", "win", None, 2.6),
+        q("spread", "HOM", "cover", -5.5, 1.91),
+        q("spread", "AWY", "cover", 5.5, 1.91),
+        q("spread", "AWY", "cover", 4.5, 2.05, "Outra"),  # linha diferente, sem par na casa
+    ]
+    rows = _best_quotes(quotes, ("market", "team"))
+    best = {(r["market"], r["team"], None if pd.isna(r["line"]) else r["line"]): r for r in rows}
+    home_ml = best[("moneyline", "HOM", None)]["fair_probability"]
+    assert home_ml == pytest.approx((1 / 1.5) / (1 / 1.5 + 1 / 2.6))
+    assert best[("spread", "HOM", -5.5)]["fair_probability"] == pytest.approx(0.5)
+    assert best[("spread", "AWY", 4.5)].get("fair_probability") is None

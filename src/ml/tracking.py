@@ -84,6 +84,8 @@ _FEATURE_KEYS = (
     "high",
     "push_probability",
     "fair_probability",
+    "hit_probability",
+    "top_pick",
 )
 _PROFILE_KEYS = ("season_games", "season_mean", "last5", "last10", "std", "minutes_last10", "usage_last10")
 

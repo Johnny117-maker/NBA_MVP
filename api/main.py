@@ -26,7 +26,7 @@ from src import store
 from src.app_paths import data_path
 from src.betting import service, tracker
 from src.betting.backtest import calibration_report, probability_backtest
-from src.betting.grading import GRADE_RANK, GRADES
+from src.betting.grading import GRADE_RANK, GRADES, MAX_TOP_PICKS
 from src.betting.markets import (
     PROP_MARKETS,
     hit_rates,
@@ -155,7 +155,7 @@ def overview() -> dict:
     counts = {grade: 0 for grade in GRADES}
     for card in data["cards"]:
         counts[card["grade"]] += 1
-    top = [c for c in data["cards"] if GRADE_RANK[c["grade"]] <= GRADE_RANK["Oportunidade moderada"]][:3]
+    top = [c for c in data["cards"] if c.get("top_pick")][:3]  # cards já vêm com as indicações à frente
     bets = tracker.list_bets(tracker_path())
     return {
         "day": data["day"],
@@ -622,13 +622,14 @@ def _bet_from_card(card: dict) -> dict:
 
 
 def _record_auto_bets(board: dict) -> int:
-    """Recomendações com odd real viram apostas automáticas de 1 unidade (Bet Tracker, aba Automáticas)."""
+    """Indicações do dia ("Maior chance") viram apostas automáticas de 1 unidade (aba Automáticas)."""
+    # A probabilidade gravada é a chance de acerto mostrada, para auditar as indicações pelo que prometeram.
     picks = [
-        _bet_from_card(c)
+        _bet_from_card(c) | {"probability": c["hit_probability"]}
         for c in board["cards"]
-        if c.get("odds") and GRADE_RANK[c["grade"]] <= GRADE_RANK["Oportunidade moderada"]
+        if c.get("top_pick") and c.get("odds")
     ]
-    return tracker.add_auto_bets(tracker_path(), picks)
+    return tracker.add_auto_bets(tracker_path(), picks, MAX_TOP_PICKS)
 
 
 @app.patch("/api/bets/{bet_id}")

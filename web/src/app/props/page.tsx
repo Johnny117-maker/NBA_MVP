@@ -65,7 +65,7 @@ function Props() {
       )}
       {searching && board.data && todays.length === 0 && (
         <p className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
-          Nenhuma recomendação hoje para “{query.trim()}”. O jogador pode não ter jogo ou linha hoje.
+          Nenhuma linha hoje para “{query.trim()}”. O jogador pode não ter jogo ou linha hoje.
         </p>
       )}
       <Section title="Líderes da temporada" hint="Mínimo de 5 jogos">

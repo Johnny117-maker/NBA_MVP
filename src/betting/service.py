@@ -195,21 +195,42 @@ def _best_quotes(quotes: list[dict], group: tuple[str, ...]) -> list[dict]:
     rows = best.drop(columns="_line").to_dict("records")
     # Probabilidade sem margem da mesma casa, quando os dois lados estão cotados.
     for row in rows:
-        other_side = {"Over": "Under", "Under": "Over"}.get(row["side"])
-        if other_side is None:
-            continue
-        mask = (
-            (frame["bookmaker"] == row["bookmaker"])
-            & (frame["side"] == other_side)
-            & (frame["_line"] == (row["line"] if row["line"] is not None else -999))
-        )
-        for k in group:
-            mask &= frame[k] == row[k]
+        line = row["line"] if row["line"] is not None and not pd.isna(row["line"]) else None
+        if row["side"] in {"win", "cover"}:
+            # Moneyline/spread: o outro lado é o adversário na mesma casa, com a linha invertida.
+            mask = (
+                (frame["bookmaker"] == row["bookmaker"])
+                & (frame["market"] == row["market"])
+                & (frame["side"] == row["side"])
+                & (frame["team"] != row["team"])
+                & (frame["_line"] == (-line if line is not None else -999))
+            )
+        else:
+            other_side = {"Over": "Under", "Under": "Over"}.get(row["side"])
+            if other_side is None:
+                continue
+            mask = (
+                (frame["bookmaker"] == row["bookmaker"])
+                & (frame["side"] == other_side)
+                & (frame["_line"] == (line if line is not None else -999))
+            )
+            for k in group:
+                mask &= frame[k] == row[k]
         if mask.any():
             row["fair_probability"] = no_vig_probabilities(
                 row["odds"], float(frame.loc[mask, "odds"].iloc[0])
             )[0]
     return rows
+
+
+# Margem mediana medida em data/predictions.sqlite (2026-12-25): props 19.030 linhas, jogos 308.
+PROP_OVERROUND, GAME_OVERROUND = 1.067, 1.047
+
+
+def _fair_or_typical(quote: dict | None, odds: float, overround: float) -> float:
+    """Probabilidade sem margem; sem o outro lado cotado, tira a margem típica (cotação de um lado só
+    não pode subir no ranking de chance só por carregar a margem)."""
+    return (quote or {}).get("fair_probability") or implied_probability(odds) / overround
 
 
 def _quote_age(updated_at: str | None, now: datetime) -> float | None:
@@ -249,6 +270,8 @@ def _player_card(
         if grading.GRADE_RANK[assessment.grade] < grading.GRADE_RANK[grading.NO_EDGE]:
             assessment.grade = grading.NO_EDGE
         assessment.reasons = [grading.UNDER_ABOVE_PROJECTION, *assessment.reasons]
+    # Chance de acerto: média do modelo com o mercado sem margem (cada um sozinho erra mais).
+    hit_p = (p + _fair_or_typical(quote, odds, PROP_OVERROUND)) / 2 if odds else None
     label = PROP_MARKETS[market].label
     return {
         "id": f"{game.key}|player|{player['player_id']}|{market}|{side}|{line}",
@@ -284,6 +307,9 @@ def _player_card(
         "implied_probability": implied_probability(odds) if odds else None,
         "edge": edge_value,
         "expected_value": ev,
+        "hit_probability": hit_p,
+        "top_pick_eligible": hit_p is not None and not grading.hard_excluded(ctx, side, mean, line),
+        "top_pick": False,
         "grade": assessment.grade,
         "confidence": assessment.confidence,
         "risks": assessment.risks,
@@ -300,7 +326,10 @@ def _player_card(
 CURRENT_METHOD = {
     "source": "metodo_atual",
     "label": "Método atual",
-    "reliability": "Sem modelo aprovado neste mercado: média ponderada recente, calibrada nos últimos jogos.",
+    "reliability": (
+        "Sem modelo aprovado neste mercado: média ponderada recente, calibrada nos últimos jogos; "
+        "não considera a defesa do adversário."
+    ),
 }
 
 
@@ -338,6 +367,11 @@ def _game_card(
     ev, edge_value = expected_value(p, odds), edge(p, odds)
     market_p = quote.get("fair_probability") or implied_probability(odds)
     assessment = grading.assess(p, ev, edge_value, ctx, market_p)
+    projected = (
+        projection["total"]
+        if quote["market"] == "total"
+        else (projection["margin"] if quote["team"] == game.home else -projection["margin"])
+    )
     labels = {"moneyline": "Vencedor (moneyline)", "spread": "Handicap (spread)", "total": "Total de pontos"}
     selection = quote["team"] if quote["market"] != "total" else f"{game.away} @ {game.home}"
     return {
@@ -360,9 +394,7 @@ def _game_card(
         "bookmaker": quote["bookmaker"],
         "quote_updated_at": quote.get("updated_at"),
         "fair_probability": quote.get("fair_probability"),
-        "projection": projection["total"]
-        if quote["market"] == "total"
-        else (projection["margin"] if quote["team"] == game.home else -projection["margin"]),
+        "projection": projected,
         "low": None,
         "high": None,
         "difference": None,
@@ -371,6 +403,10 @@ def _game_card(
         "implied_probability": implied_probability(odds),
         "edge": edge_value,
         "expected_value": ev,
+        # O modelo de jogos não acrescenta informação ao mercado: a chance é só a do mercado.
+        "hit_probability": _fair_or_typical(quote, odds, GAME_OVERROUND),
+        "top_pick_eligible": not grading.hard_excluded(ctx, quote["side"], projected, quote["line"]),
+        "top_pick": False,
         "grade": assessment.grade,
         "confidence": assessment.confidence,
         "risks": assessment.risks,
@@ -586,7 +622,14 @@ def build_board(
             }
         )
 
-    order = lambda c: (grading.GRADE_RANK[c["grade"]], -(c["expected_value"] or -9))  # noqa: E731
+    for card in grading.select_top_picks(cards):
+        card["top_pick"] = True
+    order = lambda c: (  # noqa: E731
+        not c["top_pick"],
+        -c["hit_probability"] if c["top_pick"] else 0.0,
+        grading.GRADE_RANK[c["grade"]],
+        -(c["expected_value"] or -9),
+    )
     cards.sort(key=order)
     # Leituras sem odd: as de maior confiança estatística e maior afastamento da linha de referência.
     conf_rank = {"Alta": 0, "Média": 1, "Baixa": 2}

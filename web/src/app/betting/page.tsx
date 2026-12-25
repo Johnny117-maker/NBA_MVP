@@ -37,7 +37,8 @@ export default function BettingPage() {
   const board = useApi<Board>("/api/board");
   const [market, setMarket] = useState("todos");
   const [query, setQuery] = useState("");
-  const [minGrade, setMinGrade] = useState<Grade>("Oportunidade moderada");
+  // "top" = indicações do dia (maior chance de acerto); as notas filtram só por valor.
+  const [view, setView] = useState<"top" | Grade>("top");
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
 
@@ -51,12 +52,13 @@ export default function BettingPage() {
   // Com busca ativa, só ficam os cards de jogador cujo nome bate.
   const byName = (c: Card) => !query.trim() || (c.bet_type === "player" && matchesName(c.selection, query));
   const filtered = (data?.cards ?? []).filter(
-    (c) => rank(c.grade) <= rank(minGrade) && (market === "todos" || c.market === market) && byName(c),
+    (c) => (view === "top" ? c.top_pick : rank(c.grade) <= rank(view)) && (market === "todos" || c.market === market) && byName(c),
   );
-  const valueCards = filtered.filter((c) => VALUE_GRADES.includes(c.grade));
+  const valueCards = view === "top" ? filtered : filtered.filter((c) => VALUE_GRADES.includes(c.grade));
+  const valueHint = view === "top" ? "indicações" : "com valor";
   const playerCards = valueCards.filter((c) => c.bet_type === "player");
   const gameCards = valueCards.filter((c) => c.bet_type === "game");
-  const avoidCards = (data?.cards ?? []).filter((c) => c.grade === "Evitar aposta" && byName(c)).slice(0, 6);
+  const avoidCards = (data?.cards ?? []).filter((c) => c.grade === "Evitar aposta" && !c.top_pick && byName(c)).slice(0, 6);
   const readings = (data?.readings ?? []).filter((c) => (market === "todos" || c.market === market) && byName(c));
   const potentialGames = [...(data?.games ?? [])]
     .filter((g) => g.open_for_bets)
@@ -88,8 +90,8 @@ export default function BettingPage() {
     <>
       <PageHeader
         eyebrow="Betting Intelligence"
-        title="Onde há valor hoje"
-        description="Palpites ordenados por valor esperado, não por probabilidade. Cada card mostra a conta e o motivo da classificação."
+        title="Indicações do dia"
+        description="“Maior chance” são as indicações do dia: até 10 palpites com a maior chance de acerto. As notas de valor (Excelente, Boa, Moderada) medem só o EV e servem como filtro alternativo."
         actions={
           <button
             onClick={refreshOdds}
@@ -125,16 +127,25 @@ export default function BettingPage() {
                 ))}
               </select>
             </label>
-            <div className="flex rounded-lg border border-border bg-card p-0.5 text-xs" role="radiogroup" aria-label="Classificação mínima">
+            <div className="flex rounded-lg border border-border bg-card p-0.5 text-xs" role="radiogroup" aria-label="Visão">
+              <button
+                role="radio"
+                aria-checked={view === "top"}
+                onClick={() => setView("top")}
+                className={cn("rounded-md px-3 py-1", view === "top" ? "bg-accent font-medium" : "text-muted-foreground")}
+              >
+                Maior chance
+              </button>
               {VALUE_GRADES.map((grade) => (
                 <button
                   key={grade}
                   role="radio"
-                  aria-checked={minGrade === grade}
-                  onClick={() => setMinGrade(grade)}
-                  className={cn("rounded-md px-3 py-1", minGrade === grade ? "bg-accent font-medium" : "text-muted-foreground")}
+                  aria-checked={view === grade}
+                  onClick={() => setView(grade)}
+                  title={`Valor mínimo: ${grade}`}
+                  className={cn("rounded-md px-3 py-1", view === grade ? "bg-accent font-medium" : "text-muted-foreground")}
                 >
-                  {GRADE_STYLE[grade].short}+
+                  Valor {GRADE_STYLE[grade].short}+
                 </button>
               ))}
             </div>
@@ -153,16 +164,19 @@ export default function BettingPage() {
             </div>
           )}
 
-          <Section title="Estatísticas de jogadores" hint={`${playerCards.length} com valor`}>
+          <Section title="Estatísticas de jogadores" hint={`${playerCards.length} ${valueHint}`}>
             {playerCards.length ? (
               <CardGrid cards={playerCards} />
             ) : (
-              <EmptyState title={query.trim() ? `Nenhuma prop com valor para “${query.trim()}”` : "Nenhuma prop com valor no filtro atual"}>
+              <EmptyState title={`Nenhuma prop ${view === "top" ? "indicada" : "com valor"} ${query.trim() ? `para “${query.trim()}”` : "no filtro atual"}`}>
                 {query.trim()
                   ? "Veja as leituras estatísticas e as cotações para evitar mais abaixo."
-                  : data.data_status.odds_available
-                  ? "As cotações de hoje não superam o erro do modelo. É o resultado mais comum, e o correto."
-                  : "Sem odds reais não há como medir valor."}
+                  : !data.data_status.odds_available
+                  ? "Sem odds reais não há como montar indicações nem medir valor."
+                  : view === "top"
+                  ? "Nenhum palpite de jogador entrou nas indicações de hoje."
+                  : "As cotações de hoje não superam o erro do modelo. É o resultado mais comum, e o correto."
+}
               </EmptyState>
             )}
           </Section>
@@ -255,7 +269,7 @@ export default function BettingPage() {
                   ))}
                 </ul>
               ) : (
-                <p className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">Nenhum jogador com prop de valor hoje.</p>
+                <p className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">{view === "top" ? "Nenhum jogador entre as indicações de hoje." : "Nenhum jogador com prop de valor hoje."}</p>
               )}
             </Section>
           </div>

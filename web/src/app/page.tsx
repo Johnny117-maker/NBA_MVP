@@ -90,7 +90,7 @@ export default function OverviewPage() {
             </Section>
           )}
 
-          <Section title="Melhores oportunidades" hint="Ordenadas por classificação e EV">
+          <Section title="Indicações do dia · Maior chance" hint="As 3 primeiras, por chance de acerto; a nota de valor e o EV são só informativos">
             {data.top_opportunities.length ? (
               <div className="grid gap-3 lg:grid-cols-3">
                 {data.top_opportunities.map((card) => (
@@ -100,14 +100,19 @@ export default function OverviewPage() {
             ) : (
               <p className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
                 {data.data.odds_available
-                  ? "Nenhuma cotação de hoje passou do filtro de valor. Isso é esperado na maior parte dos dias: as casas costumam estar certas."
-                  : "Sem odds reais, a plataforma não aponta oportunidades. Veja as leituras estatísticas em "}
+                  ? "Nenhum palpite com odd real entrou nas indicações de hoje."
+                  : "Sem odds reais, a plataforma não monta indicações. Veja as leituras estatísticas em "}
                 {!data.data.odds_available && (
                   <Link href="/betting" className="text-primary hover:underline">
                     Betting Intelligence
                   </Link>
                 )}
               </p>
+            )}
+            {data.top_opportunities.length > 0 && (
+              <Link href="/betting" className="text-sm text-primary hover:underline">
+                Ver todas as indicações do dia
+              </Link>
             )}
           </Section>
         </>

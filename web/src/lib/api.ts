@@ -73,6 +73,12 @@ export interface Card {
   implied_probability: number | null;
   edge: number | null;
   expected_value: number | null;
+  /** Chance de acerto usada nas indicações: média modelo + mercado sem margem (props) ou só mercado (jogos). */
+  hit_probability: number | null;
+  top_pick_eligible: boolean;
+  /** Uma das até 10 indicações "Maior chance" do dia. */
+  top_pick: boolean;
+  /** Descreve só o valor (EV); não é a indicação. */
   grade: Grade;
   confidence: "Alta" | "Média" | "Baixa";
   risks: string[];

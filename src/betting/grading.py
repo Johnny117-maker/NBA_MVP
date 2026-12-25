@@ -8,6 +8,8 @@ Princípios:
   box score, a casa vê escalação e minutos. Com Brier calibrado mal abaixo de uma constante,
   discordar do mercado em mais de alguns p.p. indica falta de informação, não valor.
 - Confiança estatística mede a solidez da estimativa (amostra, variância, dados), não a chance de acerto.
+- A classificação descreve valor, não é a indicação do dia: as indicações ("Maior chance") saem de
+  `select_top_picks`, pela probabilidade de acerto (decisão do dono, 2026-12-25).
 """
 
 from __future__ import annotations
@@ -33,6 +35,11 @@ MAX_PROP_PROBABILITY = 0.70
 # Rótulos de `injuries.STATUS`. "Provável" (probable) também não é confirmação.
 UNCONFIRMED_STATUSES = {"Questionável", "Improvável", "Dia a dia", "Provável", "Não classificado"}
 OUT_STATUSES = {"Fora", "Suspenso", "Reserva por lesão"}
+MIN_SEASON_GAMES = 5
+# Em 9 dias reais, as 5–10 de maior chance por dia acertaram ~71–76%; as de maior EV, 34–41%.
+MAX_TOP_PICKS = 10
+# Decisão do dono (2026-12-25): favoritos abaixo de 1,30 quase não pagam e tomariam as indicações.
+MIN_TOP_PICK_ODDS = 1.30
 
 
 @dataclass
@@ -65,6 +72,34 @@ def under_against_projection(side: str, projection: float | None, line: float | 
     a plataforma prefere não indicar a ir contra a própria projeção.
     """
     return side == "Under" and projection is not None and line is not None and projection > line
+
+
+def hard_excluded(ctx: Context, side: str, projection: float | None, line: float | None) -> bool:
+    """Regras que tiram um card das indicações qualquer que seja a chance (EV baixo não entra)."""
+    return (
+        ctx.injury_status in OUT_STATUSES
+        or ctx.season_games < MIN_SEASON_GAMES
+        or under_against_projection(side, projection, line)
+    )
+
+
+def select_top_picks(cards: list[dict], limit: int = MAX_TOP_PICKS) -> list[dict]:
+    """Indicações do dia: maior `hit_probability` entre os elegíveis, uma linha por jogador/jogo e mercado.
+
+    Em mercados de jogo a chave é o jogo, para não indicar os dois lados (ou duas linhas) do mesmo mercado.
+    """
+    eligible = (c for c in cards if c.get("top_pick_eligible") and (c.get("odds") or 0) >= MIN_TOP_PICK_ODDS)
+    ranked = sorted(eligible, key=lambda c: -c["hit_probability"])
+    picks: list[dict] = []
+    seen: set[tuple] = set()
+    for card in ranked:
+        key = (card["game_key"], card.get("player_id"), card["market"])
+        if key not in seen:
+            seen.add(key)
+            picks.append(card)
+        if len(picks) == limit:
+            break
+    return picks
 
 
 def statistical_confidence(ctx: Context) -> str:
@@ -116,7 +151,7 @@ def assess(
         return Assessment(NO_EDGE, confidence, risks, reasons)
     if expected_value < -0.02:
         return Assessment(AVOID, confidence, risks, [f"EV negativo ({expected_value:+.1%})"])
-    if ctx.season_games < 5:
+    if ctx.season_games < MIN_SEASON_GAMES:
         return Assessment(AVOID, confidence, risks, ["Amostra insuficiente para apostar"])
     if expected_value <= 0.02 or edge_value < 0.02:
         return Assessment(

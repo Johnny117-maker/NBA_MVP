@@ -20,6 +20,7 @@ CARD = {
     "quote_updated_at", "fair_probability", "projection", "low", "high", "difference", "probability",
     "push_probability", "implied_probability", "edge", "expected_value", "grade", "confidence", "risks",
     "reasons", "expected_minutes", "injury_status", "rest_days", "profile", "line_movement",
+    "hit_probability", "top_pick_eligible", "top_pick",
 }  # fmt: skip
 # web/src/lib/api.ts — Profile e RecentGame
 PROFILE = {

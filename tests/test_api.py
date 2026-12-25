@@ -128,6 +128,23 @@ def test_quadro_tem_cards_com_odd_real_e_ev(client):
     assert card["profile"]["season_games"] == 20
 
 
+def test_indicacoes_do_dia_pela_chance_de_acerto(client):
+    cards = client.get("/api/board").json()["cards"]
+    over_1 = next(c for c in cards if c["selection"] == "Jogador 1" and c["side"] == "Over")
+    over_4 = next(c for c in cards if c["selection"] == "Jogador 4")
+    # Prop: média do modelo com o mercado sem margem (sem o outro lado, tira a margem típica).
+    assert over_1["hit_probability"] == pytest.approx((over_1["probability"] + 0.5) / 2)
+    assert over_4["hit_probability"] == pytest.approx((over_4["probability"] + 1 / 1.95 / 1.067) / 2)
+    picks = [c for c in cards if c["top_pick"]]
+    # Uma linha por jogador e mercado: Over e Under do Jogador 1 nunca entram juntos.
+    assert len([c for c in picks if c["selection"] == "Jogador 1"]) == 1
+    assert {c["selection"] for c in picks} == {"Jogador 1", "Jogador 4"}
+    # Indicações à frente, pela chance; o resto segue a ordem por classificação.
+    assert cards[: len(picks)] == sorted(picks, key=lambda c: -c["hit_probability"])
+    overview = client.get("/api/overview").json()
+    assert [c["id"] for c in overview["top_opportunities"]] == [c["id"] for c in picks][:3]
+
+
 def test_jogos_e_analise_do_confronto(client):
     games = client.get("/api/games").json()
     assert len(games) == 1 and games[0]["open_for_bets"]
@@ -348,30 +365,34 @@ def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(c
         probability=0.58,
         expected_value=0.13,
         grade="Boa oportunidade",
+        hit_probability=0.55,
+        top_pick=True,
     )
     board = {
         "games": [],
         "cards": [
             card,
             card | {"selection": "Sem odd", "odds": None},
-            card | {"selection": "Fraca", "grade": "Sem vantagem estatística"},
+            # Classificação por valor não decide mais: só as indicações "Maior chance" entram.
+            card | {"selection": "Boa fora das indicações", "top_pick": False},
+            card
+            | {"selection": "Sem EV", "player_id": 8, "grade": "Sem vantagem estatística"}
+            | {"expected_value": -0.01},
         ],
     }
     monkeypatch.setattr(main, "get_board", lambda *_args, **_kwargs: board)
     monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
     monkeypatch.setattr(main, "fetch_game_odds", lambda _client: quotes)
-    assert client.post("/api/odds/refresh").json()["auto_bets"] == 1
+    assert client.post("/api/odds/refresh").json()["auto_bets"] == 2
     assert client.post("/api/odds/refresh").json()["auto_bets"] == 0  # 2ª consulta não duplica
-    [auto] = client.get("/api/bets", params={"kind": "automatico"}).json()
-    assert (auto["selection"], auto["stake"], auto["odds"], auto["status"]) == (
-        "Jogador A",
-        1.0,
-        1.95,
-        "pendente",
-    )
+    autos = client.get("/api/bets", params={"kind": "automatico"}).json()
+    assert {a["selection"] for a in autos} == {"Jogador A", "Sem EV"}
+    auto = next(a for a in autos if a["selection"] == "Jogador A")
+    assert (auto["stake"], auto["odds"], auto["status"]) == (1.0, 1.95, "pendente")
+    assert auto["probability"] == 0.55  # grava a chance de acerto mostrada, não a do modelo
     metrics = client.get("/api/bets/metrics", params={"focus": "automatico"}).json()
-    assert metrics["by_kind"]["automatico"]["bets"] == 1
-    assert [row["bets"] for row in metrics["by_market"]] == [1]
+    assert metrics["by_kind"]["automatico"]["bets"] == 2
+    assert [row["bets"] for row in metrics["by_market"]] == [2]
 
 
 def test_atualizacao_de_odds_simultanea_responde_409_sem_gastar_creditos(client, monkeypatch):
