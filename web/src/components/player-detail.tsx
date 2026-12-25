@@ -3,11 +3,12 @@
 import { useState } from "react";
 
 import { HistoryVsLine } from "@/components/charts";
-import { ErrorState, LoadingGrid, StatTile } from "@/components/common";
+import { EmptyState, ErrorState, LoadingGrid, StatTile } from "@/components/common";
+import { type FilterOptions, filterQuery, GameFilters, NO_FILTERS } from "@/components/game-filters";
 import { PlayTypes } from "@/components/play-types";
 import { ShotZones } from "@/components/shot-zones";
 import { SimilarPlayers } from "@/components/similar-players";
-import { type Profile, useApi } from "@/lib/api";
+import { type Profile, type RecentGame, useApi } from "@/lib/api";
 import { num, pct } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -19,6 +20,9 @@ interface PlayerDetail {
   market_label: string;
   markets: Record<string, string>;
   profile: Profile;
+  /** Jogos da temporada que passam pelos filtros (todos, sem filtro). */
+  games: RecentGame[];
+  filter_options: FilterOptions;
   projection: {
     mean: number;
     minutes: number;
@@ -52,9 +56,10 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
   const [market, setMarket] = useState(initialMarket);
   const [lineText, setLineText] = useState("");
   const [windowKey, setWindowKey] = useState("L15");
+  const [filters, setFilters] = useState(NO_FILTERS);
   const parsedLine = Number(lineText.replace(",", "."));
   const line = lineText && Number.isFinite(parsedLine) ? parsedLine : null;
-  const query = `/api/players/${playerId}?market=${market}${line !== null ? `&line=${line}` : ""}`;
+  const query = `/api/players/${playerId}?market=${market}${line !== null ? `&line=${line}` : ""}${filterQuery(filters)}`;
   const { data, error, loading, reload } = useApi<PlayerDetail>(query);
 
   if (error) return <ErrorState error={error} onRetry={reload} />;
@@ -63,7 +68,7 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
   const profile = data.profile;
   const rateLine = p?.line ?? line;
   const size = WINDOW_SIZE[windowKey];
-  const shown = size == null ? profile.recent : profile.recent.slice(-size);
+  const shown = size == null ? data.games : data.games.slice(-size);
   const selected = data.hit_rates.find((r) => r.window === windowKey);
   const seasonRate = data.hit_rates.find((r) => r.window === "Temporada");
   // Cotação na linha da análise. Sem margem só quando a casa cota os dois lados (fair); senão, a implícita
@@ -81,13 +86,6 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
           {data.opponent && <p className="text-xs text-muted-foreground">Jogo de hoje contra {data.opponent}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
-          <select value={market} onChange={(e) => setMarket(e.target.value)} aria-label="Mercado" className="rounded-lg border border-input bg-background px-3 py-1.5 text-sm">
-            {Object.entries(data.markets).map(([key, label]) => (
-              <option key={key} value={key}>
-                {label}
-              </option>
-            ))}
-          </select>
           <input
             value={lineText}
             onChange={(e) => setLineText(e.target.value)}
@@ -97,6 +95,26 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
             className="w-32 rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
           />
         </div>
+      </div>
+
+      <div className="flex flex-wrap gap-1 border-b border-border pb-2" role="radiogroup" aria-label="Mercado">
+        {Object.entries(data.markets).map(([key, label]) => (
+          <button
+            key={key}
+            role="radio"
+            aria-checked={market === key}
+            onClick={() => {
+              setMarket(key);
+              setLineText(""); // a linha digitada vale só para o mercado em que foi digitada
+            }}
+            className={cn(
+              "rounded-lg px-3 py-1.5 text-sm transition-colors",
+              market === key ? "bg-primary/15 font-medium text-foreground" : "text-muted-foreground hover:bg-accent/40",
+            )}
+          >
+            {label}
+          </button>
+        ))}
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -121,6 +139,16 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
           }
         />
       </div>
+
+      <GameFilters
+        value={filters}
+        onChange={setFilters}
+        options={data.filter_options}
+        opponentToday={data.opponent}
+        games={data.games.length}
+        filteredMean={seasonRate?.mean ?? null}
+        seasonMean={profile.season_mean}
+      />
 
       <div className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -156,7 +184,7 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
         </div>
         {fairOver != null && seasonRate && seasonRate.games > 0 && (
           <p className="text-xs text-muted-foreground">
-            Temporada {pct(seasonRate.over / seasonRate.games, 0)} Over contra {pct(fairOver, 0)} implícito nas odds (sem margem). Frequência passada não
+            {filterQuery(filters) ? "Jogos do recorte" : "Temporada"}: {pct(seasonRate.over / seasonRate.games, 0)} Over contra {pct(fairOver, 0)} implícito nas odds (sem margem). Frequência passada não
             ajusta adversário, minutos nem amostra.
           </p>
         )}
@@ -166,7 +194,11 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
         <p className="mb-1 text-xs text-muted-foreground">
           Game log · {windowKey} · resultado real por jogo (verde Over, vermelho Under, cinza Push)
         </p>
-        <HistoryVsLine games={shown} line={rateLine} height={240} mean={selected?.mean} median={selected?.median} />
+        {shown.length ? (
+          <HistoryVsLine games={shown} line={rateLine} height={240} mean={selected?.mean} median={selected?.median} />
+        ) : (
+          <EmptyState title="Nenhum jogo da temporada atende a esse recorte" />
+        )}
       </div>
 
       <dl className="tabular grid grid-cols-3 gap-3 text-sm sm:grid-cols-6">

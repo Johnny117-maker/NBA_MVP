@@ -63,11 +63,12 @@ PLAYER_ROW = {"player_id", "player_name", "team", "games"}
 # web/src/components/player-detail.tsx — PlayerDetail
 PLAYER_DETAIL = {
     "player_id", "player_name", "team", "market", "market_label", "markets", "profile", "projection",
-    "hit_rates", "quotes", "opponent",
+    "hit_rates", "quotes", "opponent", "games", "filter_options",
 }  # fmt: skip
 PLAYER_PROJECTION = {
     "mean", "minutes", "line", "line_source", "over", "under", "raw_over", "low", "high", "model",
 }  # fmt: skip
+TEAMMATE = {"player_id", "player_name", "missed", "minutes"}
 HIT_RATE = {"window", "games", "over", "under", "push", "mean", "median"}
 RECENT_GAME_DETAIL = RECENT_GAME | {"is_home", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta"}
 QUOTE = {"side", "line", "odds", "bookmaker", "implied_probability", "fair_probability"}
@@ -197,6 +198,11 @@ def test_contrato_de_jogadores_e_times(client):  # noqa: F811
         _has(row, HIT_RATE, "PlayerDetail.hit_rates")
     for row in detail["profile"]["recent"]:
         _has(row, RECENT_GAME_DETAIL, "RecentGame (detalhe)")
+    for row in detail["games"]:
+        _has(row, RECENT_GAME_DETAIL | {"rest_days", "absent"}, "PlayerDetail.games")
+    _has(detail["filter_options"], {"opponents", "teammates"}, "PlayerDetail.filter_options")
+    for row in detail["filter_options"]["teammates"]:
+        _has(row, TEAMMATE, "PlayerDetail.filter_options.teammates")
     for row in client.get("/api/players/1", params={"market": "pts"}).json()["quotes"]:
         _has(row, QUOTE, "PlayerDetail.quotes")
     _has(client.get("/api/players/1/shots").json(), SHOTS, "ShotZones")

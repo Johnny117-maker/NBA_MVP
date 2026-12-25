@@ -5,10 +5,38 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from src.betting.markets import hit_rates
+from src.betting.markets import filter_games, game_context, hit_rates
 from src.shot_connector import SHOT_COLUMNS
 from src.shot_storage import upsert_player_shots
 from tests.test_api import client  # noqa: F401  (fixture: banco temporário e segredos isolados)
+
+
+def test_companheiro_trocado_nao_conta_como_desfalque_fora_do_periodo_no_time():
+    days = pd.to_datetime(["2026-11-01", "2026-11-02", "2026-11-04", "2026-11-08", "2026-11-10"])
+
+    def rows(pid, team, played):
+        return [
+            {"player_id": pid, "player_name": f"J{pid}", "team": team, "game_id": f"{team}{i}",
+             "game_date": days[i], "season": "2026-27", "minutes": 30.0}
+            for i in played
+        ]  # fmt: skip
+
+    history = pd.DataFrame(
+        rows(1, "AAA", range(5))
+        + rows(2, "AAA", [0, 2])  # lesionado: ausente em 1, 3 e 4
+        + rows(3, "AAA", [2, 4])  # chegou no jogo 2: ausente só no 3
+        + rows(4, "AAA", [0, 2])  # saiu depois do jogo 2: ausente só no 1
+        + rows(4, "BBB", [3, 4])
+    )
+    context, teammates = game_context(history.loc[history["player_id"].eq(1)], history)
+    assert [g["absent"] for g in context] == [[], [2, 4], [], [2, 3], [2]]
+    assert [g["rest_days"] for g in context] == [None, 0, 1, 3, 1]
+    assert {t["player_id"]: t["missed"] for t in teammates} == {2: 3, 3: 1, 4: 1}
+
+    games = [{"i": i, "is_home": i % 2, "opponent": "X", "minutes": 30.0} | c for i, c in enumerate(context)]
+    assert [g["i"] for g in filter_games(games, without=[2, 3])] == [3]
+    assert [g["i"] for g in filter_games(games, rest="b2b")] == [1]
+    assert [g["i"] for g in filter_games(games, venue="home", rest="2+")] == [3]
 
 
 def test_hit_rate_conta_over_under_e_push_por_janela():

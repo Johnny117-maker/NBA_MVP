@@ -14,7 +14,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -29,6 +29,8 @@ from src.betting.backtest import calibration_report, probability_backtest
 from src.betting.grading import GRADE_RANK, GRADES, MAX_TOP_PICKS, one_side_per_line
 from src.betting.markets import (
     PROP_MARKETS,
+    filter_games,
+    game_context,
     hit_rates,
     player_market_prior,
     player_profile,
@@ -262,10 +264,21 @@ def leaders(
 
 
 @app.get("/api/players/{player_id}")
-def player(player_id: int, market: str = "pts", line: float | None = None) -> dict:
+def player(
+    player_id: int,
+    market: str = "pts",
+    line: float | None = None,
+    venue: Literal["home", "away"] | None = None,
+    versus: str | None = None,
+    rest: Literal["b2b", "1", "2+"] | None = None,
+    min_minutes: float = Query(0, ge=0, le=60),
+    without: Annotated[list[int] | None, Query()] = None,
+) -> dict:
+    """Os filtros recortam só o histórico (`games` e `hit_rates`); a projeção não muda com eles."""
     if market not in PROP_MARKETS:
         raise HTTPException(422, f"Mercado desconhecido: {market}")
-    rows = service.load_context(db_path())["by_player"].get(player_id)
+    context = service.load_context(db_path())
+    rows = context["by_player"].get(player_id)
     if rows is None:
         raise HTTPException(404, "Jogador sem histórico.")
     day = service.today_et()
@@ -324,7 +337,10 @@ def player(player_id: int, market: str = "pts", line: float | None = None) -> di
             }
         projection |= {"minutes": prior["minutes"], "line": reference, "line_source": source}
     reference_line = projection["line"] if projection else line
-    values = [g["value"] for g in profile["recent"]]
+    per_game, teammates = game_context(rows, context["history"])
+    season_games = [g | extra for g, extra in zip(profile["recent"], per_game, strict=True)]
+    games = filter_games(season_games, venue, versus, rest, min_minutes, without or ())
+    values = [g["value"] for g in games]
     return clean(
         {
             "player_id": player_id,
@@ -334,6 +350,11 @@ def player(player_id: int, market: str = "pts", line: float | None = None) -> di
             "market_label": PROP_MARKETS[market].label,
             "markets": {k: m.label for k, m in PROP_MARKETS.items()},
             "profile": profile,
+            "games": games,
+            "filter_options": {
+                "opponents": sorted({g["opponent"] for g in season_games}),
+                "teammates": teammates,
+            },
             "projection": projection,
             "hit_rates": hit_rates(values, reference_line) if reference_line is not None else [],
             "quotes": quotes,

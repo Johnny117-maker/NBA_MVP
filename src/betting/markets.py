@@ -200,6 +200,82 @@ def _int_or_none(value: Any) -> int | None:
     return None if value is None or pd.isna(value) else int(value)
 
 
+MIN_TEAMMATE_MINUTES = 12.0  # abaixo disso a ausência do companheiro quase não muda a rotação
+
+
+def game_context(player_history: pd.DataFrame, history: pd.DataFrame) -> tuple[list[dict], list[dict]]:
+    """Descanso do time e companheiros ausentes em cada jogo da temporada, e a lista de companheiros.
+
+    Ausente = sem minutos no jogo. Só conta depois da estreia pelo time e, se saiu, até o último jogo
+    por ele: quem foi trocado não é desfalque antes de chegar nem depois de sair.
+    """
+    rows = player_history.sort_values("game_date")
+    current = rows.loc[rows["season"].eq(rows["season"].iloc[-1])]
+    player_id, team = current["player_id"].iloc[-1], current["team"].iloc[-1]
+    season = history.loc[history["season"].eq(current["season"].iloc[-1])].sort_values("game_date")
+
+    rest: dict[tuple[str, str], float] = {}
+    schedule = season.loc[season["team"].isin(current["team"].unique())].drop_duplicates(["team", "game_id"])
+    for name, games in schedule.groupby("team"):
+        days = games["game_date"].diff().dt.days - 1
+        rest.update({(name, game_id): d for game_id, d in zip(games["game_id"], days, strict=True)})
+
+    latest_team = season.groupby("player_id")["team"].last()
+    mine = current.loc[current["team"].eq(team)]
+    absent: dict[str, list[int]] = {}
+    teammates = []
+    for pid, games in season.loc[season["team"].eq(team)].groupby("player_id"):
+        minutes = float(games["minutes"].mean())
+        if pid == player_id or minutes < MIN_TEAMMATE_MINUTES:
+            continue
+        missed = mine.loc[
+            mine["game_date"].gt(games["game_date"].min()) & ~mine["game_id"].isin(games["game_id"])
+        ]
+        if latest_team[pid] != team:
+            missed = missed.loc[missed["game_date"].lt(games["game_date"].max())]
+        if missed.empty:
+            continue
+        for game_id in missed["game_id"]:
+            absent.setdefault(game_id, []).append(int(pid))
+        teammates.append(
+            {
+                "player_id": int(pid),
+                "player_name": games["player_name"].iloc[-1],
+                "missed": len(missed),
+                "minutes": minutes,
+            }
+        )
+    games_context = [
+        {"rest_days": _int_or_none(rest.get((g.team, g.game_id))), "absent": absent.get(g.game_id, [])}
+        for g in current.itertuples(index=False)
+    ]
+    return games_context, sorted(teammates, key=lambda t: -t["minutes"])
+
+
+def filter_games(
+    games: Sequence[dict],
+    venue: str | None = None,
+    versus: str | None = None,
+    rest: str | None = None,
+    min_minutes: float = 0,
+    without: Sequence[int] = (),
+) -> list[dict]:
+    """Jogos que atendem a todos os filtros. `rest`: b2b (0 dia), 1 ou 2+; sem jogo anterior fica fora."""
+
+    def rest_group(days: int | None) -> str | None:
+        return None if days is None else "b2b" if days <= 0 else "1" if days == 1 else "2+"
+
+    return [
+        g
+        for g in games
+        if (venue is None or g["is_home"] == int(venue == "home"))
+        and (versus is None or g["opponent"] == versus)
+        and (rest is None or rest_group(g["rest_days"]) == rest)
+        and g["minutes"] >= min_minutes
+        and set(without) <= set(g["absent"])
+    ]
+
+
 HIT_RATE_WINDOWS: tuple[tuple[str, int | None], ...] = (
     ("L5", 5),
     ("L10", 10),

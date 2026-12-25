@@ -179,6 +179,18 @@ def test_jogadores_e_times(client):
     assert all(t["pace"] > 0 and t["ortg"] > 0 for t in teams)
 
 
+def test_filtros_recortam_historico_sem_mudar_a_projecao(client):
+    base = client.get("/api/players/1", params={"market": "pts"}).json()
+    home = client.get("/api/players/1", params={"market": "pts", "venue": "home", "versus": "BBB"}).json()
+    assert len(home["games"]) == len(base["games"]) == 20  # AAA só joga em casa neste banco
+    away = client.get("/api/players/1", params={"market": "pts", "venue": "away"}).json()
+    assert away["games"] == [] and all(r["games"] == 0 for r in away["hit_rates"])
+    assert away["projection"] == base["projection"]
+    rested = client.get("/api/players/1", params={"market": "pts", "rest": "1", "min_minutes": 30}).json()
+    assert len(rested["games"]) == 19  # jogos dia sim, dia não; o 1º não tem anterior
+    assert client.get("/api/players/1", params={"rest": "x"}).status_code == 422
+
+
 def test_bet_tracker_pela_api(client):
     card = next(c for c in client.get("/api/board").json()["cards"] if c["side"] == "Over")
     created = client.post("/api/bets", json={"card_id": card["id"], "kind": "apostado", "stake": 10})
