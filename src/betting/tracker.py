@@ -6,6 +6,8 @@ Tipos de registro (nunca misturados nas métricas):
 - "apostado": aposta efetivamente feita pelo usuário;
 - "automatico": recomendação gravada sozinha na consulta de odds (1 unidade, melhor odd). No banco é
   kind='simulado' com origin='auto', porque o CHECK de `kind` não muda sem recriar a tabela.
+  origin='auto_todas' são os demais palpites do dia (um lado por linha), na mesma aba mas fora do teto
+  e separáveis das indicações "Maior chance" pela coluna origin.
 
 Também guarda as consultas de odds (`odds_snapshots`) para detectar mudança de linha.
 """
@@ -130,10 +132,42 @@ def add_auto_bets(path: str | Path, bets: list[dict], daily_limit: int) -> int:
     return added
 
 
+def add_all_day_bets(path: str | Path, bets: list[dict]) -> int:
+    """Grava todos os palpites do dia em Automáticas (origin='auto_todas'), sem repetir a mesma aposta
+    nem uma indicação já gravada. Devolve quantas entraram."""
+    fields = (
+        "game_date game_key matchup bet_type market side line selection player_id team odds "
+        "bookmaker probability expected_value grade stake"
+    ).split()
+    added = 0
+    with connect(path) as connection:
+        for bet in bets:
+            if connection.execute(
+                "SELECT 1 FROM bets WHERE origin IN ('auto','auto_todas') AND game_key=? AND market=? "
+                "AND player_id IS ? AND line IS ? AND side=? AND selection=?",
+                (
+                    bet["game_key"],
+                    bet["market"],
+                    bet.get("player_id"),
+                    bet.get("line"),
+                    bet["side"],
+                    bet["selection"],
+                ),
+            ).fetchone():
+                continue
+            connection.execute(
+                f"INSERT INTO bets (created_at,kind,origin,{','.join(fields)}) "
+                f"VALUES (?,'simulado','auto_todas'{',?' * len(fields)})",
+                [now_iso(), *(bet.get(name) for name in fields)],
+            )
+            added += 1
+    return added
+
+
 def list_bets(path: str | Path, kind: str | None = None) -> pd.DataFrame:
     with connect(path) as connection:
         frame = pd.read_sql_query("SELECT * FROM bets ORDER BY game_date, id", connection)
-    frame.loc[frame["origin"].eq("auto"), "kind"] = AUTO_KIND
+    frame.loc[frame["origin"].isin(["auto", "auto_todas"]), "kind"] = AUTO_KIND
     return frame.loc[frame["kind"].eq(kind)].reset_index(drop=True) if kind else frame
 
 

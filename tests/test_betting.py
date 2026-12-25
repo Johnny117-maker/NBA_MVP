@@ -464,6 +464,12 @@ def test_banco_antigo_ganha_coluna_origin_sem_perder_apostas(tmp_path):
     focused = tracker.metrics(bets, focus=tracker.AUTO_KIND)
     assert set(focused["by_kind"]) == {"simulado", tracker.AUTO_KIND}
     assert [row["bets"] for row in focused["by_market"]] == [3]
+    # Todos os palpites do dia: mesma aba, sem repetir indicação já gravada e fora do teto das indicações.
+    rest = [pick, pick | {"line": 22.5}, pick | {"line": 22.5}]
+    assert tracker.add_all_day_bets(path, rest) == 1
+    assert tracker.add_all_day_bets(path, rest) == 0
+    assert len(tracker.list_bets(path, tracker.AUTO_KIND)) == 4
+    assert tracker.add_auto_bets(path, [pick | {"game_key": "novo"}], 4) == 1  # 'auto_todas' não conta
 
 
 def test_tracker_nao_liquida_o_dia_de_hoje(tmp_path):
