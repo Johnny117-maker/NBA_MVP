@@ -136,7 +136,10 @@ export function OpportunityCard({ card, compact = false }: { card: Card; compact
           className="-mb-2 flex items-baseline justify-between gap-2 text-sm"
           title={card.bet_type === "player" ? "Média da probabilidade do modelo com a do mercado sem margem" : "Probabilidade do mercado sem margem"}
         >
-          <span className="text-muted-foreground">Chance de acerto</span>
+          <span className="text-muted-foreground">
+            Chance de acerto
+            {card.implied_probability != null && <span className="text-xs"> · empata com {pct(card.implied_probability)}</span>}
+          </span>
           <strong className="tabular text-2xl font-semibold">{pct(card.hit_probability)}</strong>
         </p>
       )}
@@ -146,7 +149,7 @@ export function OpportunityCard({ card, compact = false }: { card: Card; compact
           value={pct(card.probability)}
           hint={card.model?.source === "ml" ? "Calibrada na validação do modelo aprendido" : card.calibrated ? `Calibrada. Bruta do modelo: ${pct(card.raw_probability)}` : "Sem calibração disponível"}
         />
-        <Metric label="Prob. implícita" value={pct(card.implied_probability)} hint="1 ÷ odd (inclui a margem da casa)" />
+        <Metric label="Prob. implícita" value={pct(card.implied_probability)} hint="1 ÷ odd (inclui a margem da casa): o acerto necessário para empatar nesta odd" />
         <Metric label="Edge" value={pp(card.edge)} tone={card.edge === null ? undefined : card.edge > 0 ? "positive" : "negative"} />
         <Metric label="EV (valor)" value={signedPct(card.expected_value)} tone={evTone} hint="Informação de valor, não de chance: retorno esperado por unidade, p × odd − 1" />
       </div>

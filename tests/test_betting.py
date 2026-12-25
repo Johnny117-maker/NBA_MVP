@@ -137,6 +137,13 @@ def test_regras_que_tiram_das_indicacoes_do_dia():
     assert not grading.hard_excluded(_ctx(injury_status="Provável"), "Over", 19.0, 17.5)
     assert grading.hard_excluded(_ctx(quote_age_minutes=121), "Over", 19.0, 17.5)
     assert not grading.hard_excluded(_ctx(quote_age_minutes=120), "Over", 19.0, 17.5)
+    # Só para jogador: boletim válido e modelo até 70% (acima disso ele erra para mais nas linhas reais).
+    no_bulletin = _ctx(injury_bulletin_ok=False)
+    assert grading.prop_excluded(no_bulletin, "Over", 19.0, 17.5, 0.6)
+    assert not grading.hard_excluded(no_bulletin, "Over", 230.0, 220.5)  # total de jogo segue o mercado
+    assert grading.prop_excluded(_ctx(), "Over", 19.0, 17.5, 0.71)
+    assert not grading.prop_excluded(_ctx(), "Over", 19.0, 17.5, 0.70)
+    assert grading.prop_excluded(_ctx(), "Under", 19.0, 17.5, 0.6)
     # EV negativo dá "Evitar aposta", mas não tira da lista: a indicação é pela chance de acerto.
     p, odds = 0.6, 1.5
     assert grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx()).grade == grading.AVOID
@@ -805,11 +812,15 @@ def test_todos_os_palpites_um_lado_por_linha():
         card("Over", 0.40, line=24.5),
         card("Over", 0.60, line=18.5, injury_status="Fora"),
         card("Over", 0.70, line=16.5, odds=None),
+        card("Over", 0.44, line=12.5, projection=13.1),
+        card("Under", 0.56, line=12.5, projection=13.1),  # Under contra a projeção: a linha fica sem palpite
+        card("Under", 0.57, line=14.5, projection=13.1),
         card("cover", 0.52, line=-5.5, bet_type="game", player_id=None, market="spread", team="A"),
         card("cover", 0.48, line=5.5, bet_type="game", player_id=None, market="spread", team="B"),
     ]
     picks = grading.one_side_per_line(cards)
     assert sorted((c["market"], c["line"], c["side"]) for c in picks) == [
+        ("pts", 14.5, "Under"),
         ("pts", 20.5, "Over"),
         ("pts", 24.5, "Over"),
         ("spread", -5.5, "cover"),

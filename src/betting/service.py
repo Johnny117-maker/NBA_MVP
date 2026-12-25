@@ -307,7 +307,10 @@ def compare_sources(cards: list[dict], line: float) -> dict:
     elif grading.under_against_projection(best["side"], best["projection"], line):
         note = grading.UNDER_ABOVE_PROJECTION
     elif not best["top_pick_eligible"]:
-        note = "Jogador fora ou em dúvida, com poucos jogos na temporada, ou odd consultada há mais de 2 h"
+        note = (
+            "Jogador fora, em dúvida ou com poucos jogos na temporada, sem boletim de lesões válido, "
+            "modelo acima de 70% ou odd consultada há mais de 2 h"
+        )
     else:
         pick = {"side": best["side"], "probability": best["hit_probability"]}
     return {"sides": sides, "pick": pick, "note": note, "risks": best["risks"]}
@@ -392,7 +395,7 @@ def _player_card(
         "edge": edge_value,
         "expected_value": ev,
         "hit_probability": hit_p,
-        "top_pick_eligible": hit_p is not None and not grading.hard_excluded(ctx, side, mean, line),
+        "top_pick_eligible": hit_p is not None and not grading.prop_excluded(ctx, side, mean, line, p),
         "top_pick": False,
         "grade": assessment.grade,
         "confidence": assessment.confidence,

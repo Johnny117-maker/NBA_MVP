@@ -100,7 +100,7 @@ export default function OverviewPage() {
             ) : (
               <p className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
                 {data.data.odds_available
-                  ? "Nenhum palpite entrou nas indicações: jogador em dúvida e odd consultada há mais de 2 h ficam de fora."
+                  ? "Nenhum palpite entrou nas indicações: jogador em dúvida, sem boletim de lesões válido ou com o modelo acima de 70%, e odd consultada há mais de 2 h, ficam de fora."
                   : "Sem odds reais, a plataforma não monta indicações. Veja as leituras estatísticas em "}
                 {!data.data.odds_available && (
                   <Link href="/betting" className="text-primary hover:underline">

@@ -128,7 +128,17 @@ def test_quadro_tem_cards_com_odd_real_e_ev(client):
     assert card["profile"]["season_games"] == 20
 
 
-def test_indicacoes_do_dia_pela_chance_de_acerto(client):
+def test_indicacoes_do_dia_pela_chance_de_acerto(client, monkeypatch):
+    board = client.get("/api/board").json()
+    assert not board["data_status"]["injury_bulletin_ok"]
+    assert not [c for c in board["cards"] if c["top_pick"]]  # sem boletim válido não há indicação de jogador
+    monkeypatch.setattr(service, "bulletin_usable", lambda _state: True)
+    main._board_cache.clear()
+    cards = client.get("/api/board").json()["cards"]
+    assert max(c["probability"] for c in cards) > service.grading.MAX_PROP_PROBABILITY
+    assert not [c for c in cards if c["top_pick"]]  # modelo acima de 70% também não
+    monkeypatch.setattr(service.grading, "MAX_PROP_PROBABILITY", 1.0)
+    main._board_cache.clear()
     cards = client.get("/api/board").json()["cards"]
     over_1 = next(c for c in cards if c["selection"] == "Jogador 1" and c["side"] == "Over")
     over_4 = next(c for c in cards if c["selection"] == "Jogador 4")

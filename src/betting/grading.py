@@ -90,6 +90,17 @@ def hard_excluded(ctx: Context, side: str, projection: float | None, line: float
     )
 
 
+def prop_excluded(
+    ctx: Context, side: str, projection: float | None, line: float | None, probability: float
+) -> bool:
+    """Indicação de jogador exige também boletim válido e modelo na faixa em que a calibração bateu."""
+    return (
+        hard_excluded(ctx, side, projection, line)
+        or not ctx.injury_bulletin_ok
+        or probability > MAX_PROP_PROBABILITY
+    )
+
+
 def select_top_picks(cards: list[dict], limit: int = MAX_TOP_PICKS) -> list[dict]:
     """Indicações do dia: maior `hit_probability` entre os elegíveis, uma por jogador e no máximo
     `MAX_PICKS_PER_GAME` por jogo.
@@ -115,7 +126,8 @@ def select_top_picks(cards: list[dict], limit: int = MAX_TOP_PICKS) -> list[dict
 
 def one_side_per_line(cards: list[dict]) -> list[dict]:
     """Todos os palpites do dia: por linha, só o lado de maior `hit_probability` (os dois lados juntos
-    só perdem a margem). Spread ±linha é a mesma linha; jogador fora não entra."""
+    só perdem a margem). Spread ±linha é a mesma linha; jogador fora não entra, nem a linha cujo lado mais
+    provável é um Under com a projeção acima dela."""
     best: dict[tuple, dict] = {}
     for card in cards:
         priced = card.get("odds") and card.get("hit_probability") is not None
@@ -127,7 +139,11 @@ def one_side_per_line(cards: list[dict]) -> list[dict]:
         key = (card["game_key"], card.get("player_id"), card["market"], line)
         if key not in best or card["hit_probability"] > best[key]["hit_probability"]:
             best[key] = card
-    return list(best.values())
+    return [
+        c
+        for c in best.values()
+        if not under_against_projection(c["side"], c.get("projection"), c.get("line"))
+    ]
 
 
 def statistical_confidence(ctx: Context) -> str:

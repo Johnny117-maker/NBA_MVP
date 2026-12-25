@@ -142,7 +142,7 @@ export function DataStatusBar({ status }: { status: DataStatus }) {
     {
       ok: status.injury_bulletin_ok,
       label: status.injury_bulletin_ok ? "Boletim de lesões" : "Boletim de lesões indisponível",
-      detail: status.injury_bulletin_ok ? ageLabel(status.injury_updated_at) : "Nenhum palpite passa de 'moderado'",
+      detail: status.injury_bulletin_ok ? ageLabel(status.injury_updated_at) : "Sem indicações de jogador; nenhum palpite passa de 'moderado'",
     },
     {
       ok: Boolean(status.history_last_game),
