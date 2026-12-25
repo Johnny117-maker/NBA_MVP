@@ -26,7 +26,7 @@ from src import store
 from src.app_paths import data_path
 from src.betting import service, tracker
 from src.betting.backtest import calibration_report, probability_backtest
-from src.betting.grading import GRADE_RANK, GRADES, MAX_TOP_PICKS, one_side_per_line
+from src.betting.grading import GRADE_RANK, GRADES, MAX_PICKS_PER_GAME, MAX_TOP_PICKS, one_side_per_line
 from src.betting.markets import (
     PROP_MARKETS,
     filter_games,
@@ -659,7 +659,7 @@ def _record_auto_bets(board: dict) -> int:
         for c in board["cards"]
         if c.get("top_pick") and c.get("odds")
     ]
-    return tracker.add_auto_bets(tracker_path(), picks, MAX_TOP_PICKS)
+    return tracker.add_auto_bets(tracker_path(), picks, MAX_TOP_PICKS, MAX_PICKS_PER_GAME)
 
 
 def _record_all_day_bets(board: dict) -> int:

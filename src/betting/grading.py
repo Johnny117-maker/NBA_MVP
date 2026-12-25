@@ -14,6 +14,7 @@ Princípios:
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 EXCELLENT = "Excelente oportunidade"
@@ -34,10 +35,15 @@ PROP_VALIDATED_RANGE = (0.35, 0.65)
 MAX_PROP_PROBABILITY = 0.70
 # Rótulos de `injuries.STATUS`. "Provável" (probable) também não é confirmação.
 UNCONFIRMED_STATUSES = {"Questionável", "Improvável", "Dia a dia", "Provável", "Não classificado"}
+# Em dúvida: fora das indicações do dia. "Provável" segue elegível, com o aviso de risco no card.
+DOUBTFUL_STATUSES = UNCONFIRMED_STATUSES - {"Provável"}
 OUT_STATUSES = {"Fora", "Suspenso", "Reserva por lesão"}
 MIN_SEASON_GAMES = 5
 # Em 9 dias reais, as 5–10 de maior chance por dia acertaram ~71–76%; as de maior EV, 34–41%.
 MAX_TOP_PICKS = 10
+# Palpites do mesmo jogo ganham e perdem juntos: em 25/12/2026, 5 das 10 indicações eram de um jogo só.
+MAX_PICKS_PER_GAME = 3
+MAX_QUOTE_AGE_MINUTES = 120
 # Decisão do dono (2026-12-25): favoritos abaixo de 1,30 quase não pagam e tomariam as indicações.
 MIN_TOP_PICK_ODDS = 1.30
 
@@ -77,25 +83,30 @@ def under_against_projection(side: str, projection: float | None, line: float | 
 def hard_excluded(ctx: Context, side: str, projection: float | None, line: float | None) -> bool:
     """Regras que tiram um card das indicações qualquer que seja a chance (EV baixo não entra)."""
     return (
-        ctx.injury_status in OUT_STATUSES
+        ctx.injury_status in OUT_STATUSES | DOUBTFUL_STATUSES
+        or (ctx.quote_age_minutes or 0) > MAX_QUOTE_AGE_MINUTES
         or ctx.season_games < MIN_SEASON_GAMES
         or under_against_projection(side, projection, line)
     )
 
 
 def select_top_picks(cards: list[dict], limit: int = MAX_TOP_PICKS) -> list[dict]:
-    """Indicações do dia: maior `hit_probability` entre os elegíveis, uma linha por jogador/jogo e mercado.
+    """Indicações do dia: maior `hit_probability` entre os elegíveis, uma por jogador e no máximo
+    `MAX_PICKS_PER_GAME` por jogo.
 
-    Em mercados de jogo a chave é o jogo, para não indicar os dois lados (ou duas linhas) do mesmo mercado.
+    Em mercados de jogo é uma por mercado, para não indicar os dois lados (ou duas linhas) dele.
     """
     eligible = (c for c in cards if c.get("top_pick_eligible") and (c.get("odds") or 0) >= MIN_TOP_PICK_ODDS)
     ranked = sorted(eligible, key=lambda c: -c["hit_probability"])
     picks: list[dict] = []
     seen: set[tuple] = set()
+    per_game: Counter[str] = Counter()
     for card in ranked:
-        key = (card["game_key"], card.get("player_id"), card["market"])
-        if key not in seen:
+        game, player = card["game_key"], card.get("player_id")
+        key = (game, card["market"] if player is None else player)
+        if key not in seen and per_game[game] < MAX_PICKS_PER_GAME:
             seen.add(key)
+            per_game[game] += 1
             picks.append(card)
         if len(picks) == limit:
             break
@@ -140,7 +151,7 @@ def _risks(ctx: Context) -> list[str]:
         risks.append(f"Amostra curta: {ctx.season_games} jogos na temporada")
     if ctx.coefficient_of_variation > 0.6:
         risks.append("Alta variância do mercado para este jogador")
-    if ctx.quote_age_minutes is not None and ctx.quote_age_minutes > 120:
+    if ctx.quote_age_minutes is not None and ctx.quote_age_minutes > MAX_QUOTE_AGE_MINUTES:
         risks.append(f"Odd consultada há {ctx.quote_age_minutes / 60:.0f} h")
     if ctx.line_moved:
         risks.append("Linha ou odd mudou desde a primeira consulta")

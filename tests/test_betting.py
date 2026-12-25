@@ -131,6 +131,11 @@ def test_regras_que_tiram_das_indicacoes_do_dia():
     assert not grading.hard_excluded(_ctx(), "Under", 16.0, 17.5)
     assert grading.hard_excluded(_ctx(injury_status="Fora"), "Over", 19.0, 17.5)
     assert grading.hard_excluded(_ctx(season_games=4), "Over", 19.0, 17.5)
+    for doubt in ("Questionável", "Improvável", "Dia a dia", "Não classificado"):
+        assert grading.hard_excluded(_ctx(injury_status=doubt), "Over", 19.0, 17.5)
+    assert not grading.hard_excluded(_ctx(injury_status="Provável"), "Over", 19.0, 17.5)
+    assert grading.hard_excluded(_ctx(quote_age_minutes=121), "Over", 19.0, 17.5)
+    assert not grading.hard_excluded(_ctx(quote_age_minutes=120), "Over", 19.0, 17.5)
     # EV negativo dá "Evitar aposta", mas não tira da lista: a indicação é pela chance de acerto.
     p, odds = 0.6, 1.5
     assert grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx()).grade == grading.AVOID
@@ -151,12 +156,12 @@ def _pick(player_id, market, hit, eligible=True, side="Over", line=17.5, game_ke
     )
 
 
-def test_indicacoes_uma_linha_por_jogador_e_mercado_e_no_maximo_dez():
+def test_indicacoes_uma_por_jogador_tres_por_jogo_e_no_maximo_dez():
     cards = [
         _pick(1, "pts", 0.70, line=15.5),
         _pick(1, "pts", 0.65, line=17.5),  # linha alternativa do mesmo prop
         _pick(1, "pts", 0.60, side="Under"),
-        _pick(1, "reb", 0.62),
+        _pick(1, "reb", 0.62),  # mesmo jogador, outro mercado
         _pick(2, "pts", 0.99, eligible=False),  # jogador fora, Under contra a projeção...
         _pick(None, "moneyline", 0.88, game_key="g3", odds=1.12),  # favorito abaixo da odd mínima
         _pick(None, "total", 0.55, side="Over", game_key="g2"),
@@ -165,10 +170,11 @@ def test_indicacoes_uma_linha_por_jogador_e_mercado_e_no_maximo_dez():
     picks = grading.select_top_picks(cards)
     assert [(c["player_id"], c["market"], c["hit_probability"]) for c in picks] == [
         (1, "pts", 0.70),
-        (1, "reb", 0.62),
         (None, "total", 0.55),
     ]
-    many = [_pick(i, "pts", 0.5 + i / 100) for i in range(15)]
+    same_game = [_pick(i, "pts", 0.5 + i / 100) for i in range(5)] + [_pick(9, "pts", 0.5, game_key="g2")]
+    assert [c["player_id"] for c in grading.select_top_picks(same_game)] == [4, 3, 2, 9]
+    many = [_pick(i, "pts", 0.5 + i / 100, game_key=f"g{i}") for i in range(15)]
     top = grading.select_top_picks(many)
     assert len(top) == grading.MAX_TOP_PICKS == 10
     assert [c["player_id"] for c in top] == list(range(14, 4, -1))
@@ -497,11 +503,11 @@ def test_banco_antigo_ganha_coluna_origin_sem_perder_apostas(tmp_path):
         grade="Boa oportunidade",
         stake=1.0,
     )
-    assert tracker.add_auto_bets(path, [pick, pick], 10) == 1
-    assert tracker.add_auto_bets(path, [pick | {"line": 21.5}], 10) == 0  # linha mudou: a 1ª vale
-    assert tracker.add_auto_bets(path, [pick | {"side": "Under"}], 10) == 0  # outra consulta virou o lado
+    assert tracker.add_auto_bets(path, [pick, pick], 10, 3) == 1
+    assert tracker.add_auto_bets(path, [pick | {"line": 21.5}], 10, 3) == 0  # linha mudou: a 1ª vale
+    assert tracker.add_auto_bets(path, [pick | {"side": "Under"}], 10, 3) == 0  # outra consulta virou o lado
     others = [pick | {"game_key": f"g{i}"} for i in range(5)]
-    assert tracker.add_auto_bets(path, others, 3) == 2  # teto do dia conta o que já foi gravado
+    assert tracker.add_auto_bets(path, others, 3, 3) == 2  # teto do dia conta o que já foi gravado
     bets = tracker.list_bets(path)
     assert list(bets["kind"]) == ["simulado", *[tracker.AUTO_KIND] * 3]
     assert len(tracker.list_bets(path, tracker.AUTO_KIND)) == 3
@@ -514,7 +520,42 @@ def test_banco_antigo_ganha_coluna_origin_sem_perder_apostas(tmp_path):
     assert tracker.add_all_day_bets(path, rest) == 0
     assert len(tracker.list_bets(path, tracker.AUTO_KIND)) == 3
     assert len(tracker.list_bets(path, tracker.ALL_DAY_KIND)) == 1
-    assert tracker.add_auto_bets(path, [pick | {"game_key": "novo"}], 4) == 1  # 'auto_todas' não conta
+    assert tracker.add_auto_bets(path, [pick | {"game_key": "novo"}], 4, 3) == 1  # 'auto_todas' não conta
+
+
+def _auto(**extra):
+    base = dict(
+        game_date="2026-11-01", game_key="k", matchup="m", bet_type="player", market="pts", side="Over"
+    )
+    return base | dict(line=20.5, selection="A", odds=1.9, probability=0.6, grade="x", stake=1.0) | extra
+
+
+def test_limites_das_automaticas_valem_entre_consultas(tmp_path):
+    path = tmp_path / "bt.sqlite"
+    assert tracker.add_auto_bets(path, [_auto(player_id=1), _auto(player_id=2)], 10, 3) == 2
+    # 2ª consulta: outro mercado do mesmo jogador não entra; só cabe mais um palpite neste jogo.
+    later = [_auto(player_id=1, market="reb"), _auto(player_id=3), _auto(player_id=4)]
+    assert tracker.add_auto_bets(path, later, 10, 3) == 1
+    assert tracker.add_auto_bets(path, [_auto(player_id=1, game_key="outro")], 10, 3) == 1
+    assert list(tracker.list_bets(path)["player_id"]) == [1, 2, 3, 1]
+
+
+def test_todos_os_palpites_nao_gravam_os_dois_lados_entre_consultas(tmp_path):
+    path = tmp_path / "bt.sqlite"
+    spread = _auto(bet_type="game", market="spread", side="cover", line=4.5, selection="OKC", team="OKC")
+    total = _auto(bet_type="game", market="total", line=236.5, selection="GSW @ DEN")
+    winner = _auto(bet_type="game", market="moneyline", side="win", line=None, selection="OKC", team="OKC")
+    prop = _auto(player_id=1)
+    assert tracker.add_all_day_bets(path, [spread, total, winner, prop]) == 4
+    # O favorito virou entre uma consulta e outra: vale o lado gravado primeiro.
+    flipped = [
+        spread | {"line": -4.5, "selection": "MIN", "team": "MIN"},
+        total | {"side": "Under"},
+        winner | {"selection": "MIN", "team": "MIN"},
+        prop | {"side": "Under"},
+    ]
+    assert tracker.add_all_day_bets(path, flipped) == 0
+    assert tracker.add_all_day_bets(path, [total | {"side": "Under", "line": 237.5}]) == 1  # outra linha
 
 
 def test_tracker_nao_liquida_o_dia_de_hoje(tmp_path):

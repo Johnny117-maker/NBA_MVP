@@ -102,9 +102,9 @@ def add_bet(path: str | Path, bet: dict) -> int:
         return int(cursor.lastrowid or 0)
 
 
-def add_auto_bets(path: str | Path, bets: list[dict], daily_limit: int) -> int:
-    """Grava as indicações do dia (a 1ª consulta vale), no máximo `daily_limit` por dia e uma por
-    jogador/jogo e mercado mesmo entre consultas (outra consulta não grava o lado oposto).
+def add_auto_bets(path: str | Path, bets: list[dict], daily_limit: int, game_limit: int) -> int:
+    """Grava as indicações do dia (a 1ª consulta vale). Os limites valem entre consultas: `daily_limit`
+    por dia, `game_limit` por jogo, uma por jogador e, nos mercados de jogo, uma por mercado.
     Devolve quantas entraram."""
     fields = (
         "game_date game_key matchup bet_type market side line selection player_id team odds "
@@ -116,13 +116,12 @@ def add_auto_bets(path: str | Path, bets: list[dict], daily_limit: int) -> int:
             (stored,) = connection.execute(
                 "SELECT COUNT(*) FROM bets WHERE origin='auto' AND game_date=?", (bet["game_date"],)
             ).fetchone()
-            if (
-                stored >= daily_limit
-                or connection.execute(
-                    "SELECT 1 FROM bets WHERE origin='auto' AND game_key=? AND market=? AND player_id IS ?",
-                    (bet["game_key"], bet["market"], bet.get("player_id")),
-                ).fetchone()
-            ):
+            in_game, repeated = connection.execute(
+                "SELECT COUNT(*), TOTAL(player_id IS ? AND (player_id IS NOT NULL OR market=?)) "
+                "FROM bets WHERE origin='auto' AND game_key=?",
+                (bet.get("player_id"), bet["market"], bet["game_key"]),
+            ).fetchone()
+            if stored >= daily_limit or in_game >= game_limit or repeated:
                 continue
             connection.execute(
                 f"INSERT INTO bets (created_at,kind,origin,{','.join(fields)}) "
@@ -134,8 +133,8 @@ def add_auto_bets(path: str | Path, bets: list[dict], daily_limit: int) -> int:
 
 
 def add_all_day_bets(path: str | Path, bets: list[dict]) -> int:
-    """Grava todos os palpites do dia em Automáticas (origin='auto_todas'), sem repetir a mesma aposta
-    nem uma indicação já gravada. Devolve quantas entraram."""
+    """Grava todos os palpites do dia em Automáticas (origin='auto_todas'), um lado por linha mesmo
+    entre consultas (vale o 1º gravado) e sem repetir uma indicação. Devolve quantas entraram."""
     fields = (
         "game_date game_key matchup bet_type market side line selection player_id team odds "
         "bookmaker probability expected_value grade stake"
@@ -145,15 +144,8 @@ def add_all_day_bets(path: str | Path, bets: list[dict]) -> int:
         for bet in bets:
             if connection.execute(
                 "SELECT 1 FROM bets WHERE origin IN ('auto','auto_todas') AND game_key=? AND market=? "
-                "AND player_id IS ? AND line IS ? AND side=? AND selection=?",
-                (
-                    bet["game_key"],
-                    bet["market"],
-                    bet.get("player_id"),
-                    bet.get("line"),
-                    bet["side"],
-                    bet["selection"],
-                ),
+                "AND player_id IS ? AND ABS(line) IS ABS(?)",  # handicap ±linha é a mesma linha
+                (bet["game_key"], bet["market"], bet.get("player_id"), bet.get("line")),
             ).fetchone():
                 continue
             connection.execute(
