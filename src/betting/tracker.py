@@ -6,8 +6,8 @@ Tipos de registro (nunca misturados nas métricas):
 - "apostado": aposta efetivamente feita pelo usuário;
 - "automatico": recomendação gravada sozinha na consulta de odds (1 unidade, melhor odd). No banco é
   kind='simulado' com origin='auto', porque o CHECK de `kind` não muda sem recriar a tabela.
-  origin='auto_todas' são os demais palpites do dia (um lado por linha), na mesma aba mas fora do teto
-  e separáveis das indicações "Maior chance" pela coluna origin.
+- "todos_palpites": os demais palpites do dia (um lado por linha), gravados junto; origin='auto_todas',
+  fora do teto das indicações.
 
 Também guarda as consultas de odds (`odds_snapshots`) para detectar mudança de linha.
 """
@@ -26,6 +26,7 @@ import pandas as pd
 
 KINDS = ("simulado", "nao_apostado", "apostado")
 AUTO_KIND = "automatico"
+ALL_DAY_KIND = "todos_palpites"
 STATUSES = ("pendente", "ganha", "perdida", "devolvida", "anulada")
 
 _SCHEMA = """
@@ -167,7 +168,8 @@ def add_all_day_bets(path: str | Path, bets: list[dict]) -> int:
 def list_bets(path: str | Path, kind: str | None = None) -> pd.DataFrame:
     with connect(path) as connection:
         frame = pd.read_sql_query("SELECT * FROM bets ORDER BY game_date, id", connection)
-    frame.loc[frame["origin"].isin(["auto", "auto_todas"]), "kind"] = AUTO_KIND
+    frame.loc[frame["origin"].eq("auto"), "kind"] = AUTO_KIND
+    frame.loc[frame["origin"].eq("auto_todas"), "kind"] = ALL_DAY_KIND
     return frame.loc[frame["kind"].eq(kind)].reset_index(drop=True) if kind else frame
 
 

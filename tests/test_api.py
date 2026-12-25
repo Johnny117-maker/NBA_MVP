@@ -374,7 +374,7 @@ def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(c
             card,
             card | {"selection": "Sem odd", "odds": None},
             # Classificação por valor não decide mais: só as indicações "Maior chance" entram.
-            card | {"selection": "Boa fora das indicações", "top_pick": False},
+            card | {"selection": "Boa fora das indicações", "top_pick": False, "line": 22.5},
             card
             | {"selection": "Sem EV", "player_id": 8, "grade": "Sem vantagem estatística"}
             | {"expected_value": -0.01},
@@ -383,8 +383,12 @@ def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(c
     monkeypatch.setattr(main, "get_board", lambda *_args, **_kwargs: board)
     monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
     monkeypatch.setattr(main, "fetch_game_odds", lambda _client: quotes)
-    assert client.post("/api/odds/refresh").json()["auto_bets"] == 2
-    assert client.post("/api/odds/refresh").json()["auto_bets"] == 0  # 2ª consulta não duplica
+    first = client.post("/api/odds/refresh").json()
+    assert (first["auto_bets"], first["all_day_bets"]) == (2, 1)  # o resto do dia vai para Todos os palpites
+    second = client.post("/api/odds/refresh").json()
+    assert (second["auto_bets"], second["all_day_bets"]) == (0, 0)  # 2ª consulta não duplica
+    rest = client.get("/api/bets", params={"kind": "todos_palpites"}).json()
+    assert [a["selection"] for a in rest] == ["Boa fora das indicações"]
     autos = client.get("/api/bets", params={"kind": "automatico"}).json()
     assert {a["selection"] for a in autos} == {"Jogador A", "Sem EV"}
     auto = next(a for a in autos if a["selection"] == "Jogador A")

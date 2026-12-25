@@ -468,7 +468,8 @@ def test_banco_antigo_ganha_coluna_origin_sem_perder_apostas(tmp_path):
     rest = [pick, pick | {"line": 22.5}, pick | {"line": 22.5}]
     assert tracker.add_all_day_bets(path, rest) == 1
     assert tracker.add_all_day_bets(path, rest) == 0
-    assert len(tracker.list_bets(path, tracker.AUTO_KIND)) == 4
+    assert len(tracker.list_bets(path, tracker.AUTO_KIND)) == 3
+    assert len(tracker.list_bets(path, tracker.ALL_DAY_KIND)) == 1
     assert tracker.add_auto_bets(path, [pick | {"game_key": "novo"}], 4) == 1  # 'auto_todas' não conta
 
 
@@ -633,3 +634,26 @@ def test_moneyline_e_spread_ganham_probabilidade_sem_margem_do_adversario():
     assert home_ml == pytest.approx((1 / 1.5) / (1 / 1.5 + 1 / 2.6))
     assert best[("spread", "HOM", -5.5)]["fair_probability"] == pytest.approx(0.5)
     assert best[("spread", "AWY", 4.5)].get("fair_probability") is None
+
+
+def test_todos_os_palpites_um_lado_por_linha():
+    def card(side, hit, line=20.5, **extra):
+        base = dict(game_key="g", player_id=1, market="pts", bet_type="player", line=line, side=side)
+        base["odds"] = 1.9
+        return base | {"hit_probability": hit} | extra
+
+    cards = [
+        card("Over", 0.55),
+        card("Under", 0.45),  # mesmo lado contrário da linha
+        card("Over", 0.40, line=24.5),
+        card("Over", 0.60, line=18.5, injury_status="Fora"),
+        card("Over", 0.70, line=16.5, odds=None),
+        card("cover", 0.52, line=-5.5, bet_type="game", player_id=None, market="spread", team="A"),
+        card("cover", 0.48, line=5.5, bet_type="game", player_id=None, market="spread", team="B"),
+    ]
+    picks = grading.one_side_per_line(cards)
+    assert sorted((c["market"], c["line"], c["side"]) for c in picks) == [
+        ("pts", 20.5, "Over"),
+        ("pts", 24.5, "Over"),
+        ("spread", -5.5, "cover"),
+    ]

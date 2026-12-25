@@ -102,6 +102,23 @@ def select_top_picks(cards: list[dict], limit: int = MAX_TOP_PICKS) -> list[dict
     return picks
 
 
+def one_side_per_line(cards: list[dict]) -> list[dict]:
+    """Todos os palpites do dia: por linha, só o lado de maior `hit_probability` (os dois lados juntos
+    só perdem a margem). Spread ±linha é a mesma linha; jogador fora não entra."""
+    best: dict[tuple, dict] = {}
+    for card in cards:
+        priced = card.get("odds") and card.get("hit_probability") is not None
+        if not priced or card.get("injury_status") in OUT_STATUSES:
+            continue
+        line = card.get("line")
+        if card.get("bet_type") == "game" and line is not None:
+            line = abs(line)
+        key = (card["game_key"], card.get("player_id"), card["market"], line)
+        if key not in best or card["hit_probability"] > best[key]["hit_probability"]:
+            best[key] = card
+    return list(best.values())
+
+
 def statistical_confidence(ctx: Context) -> str:
     """Alta / Média / Baixa pela solidez da estimativa (não é probabilidade de acerto)."""
     if ctx.season_games < 5 or ctx.coefficient_of_variation > 0.9 or not ctx.injury_bulletin_ok:

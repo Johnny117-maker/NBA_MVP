@@ -26,7 +26,7 @@ from src import store
 from src.app_paths import data_path
 from src.betting import service, tracker
 from src.betting.backtest import calibration_report, probability_backtest
-from src.betting.grading import GRADE_RANK, GRADES, MAX_TOP_PICKS
+from src.betting.grading import GRADE_RANK, GRADES, MAX_TOP_PICKS, one_side_per_line
 from src.betting.markets import (
     PROP_MARKETS,
     hit_rates,
@@ -571,7 +571,7 @@ def _settle_finished() -> int:
 
 @app.get("/api/bets")
 def bets(kind: str | None = None) -> list[dict]:
-    if kind is not None and kind not in (*tracker.KINDS, tracker.AUTO_KIND):
+    if kind is not None and kind not in (*tracker.KINDS, tracker.AUTO_KIND, tracker.ALL_DAY_KIND):
         raise HTTPException(422, "Tipo inválido.")
     return clean(tracker.list_bets(tracker_path(), kind).to_dict("records"))
 
@@ -630,6 +630,14 @@ def _record_auto_bets(board: dict) -> int:
         if c.get("top_pick") and c.get("odds")
     ]
     return tracker.add_auto_bets(tracker_path(), picks, MAX_TOP_PICKS)
+
+
+def _record_all_day_bets(board: dict) -> int:
+    """Os demais palpites do dia (um lado por linha) vão para a aba Todos os palpites. Rodar depois das
+    indicações, para não repetir uma delas."""
+    cards = one_side_per_line(board["cards"])
+    bets = [_bet_from_card(c) | {"probability": c["hit_probability"]} for c in cards]
+    return tracker.add_all_day_bets(tracker_path(), bets)
 
 
 @app.patch("/api/bets/{bet_id}")
@@ -780,4 +788,5 @@ def _refresh_odds(keys) -> dict:
         tracker.save_odds_snapshot(tracker_path(), quotes)
     board = get_board(day, refresh=True)
     auto_bets = _record_auto_bets(board) if quotes else 0
-    return {"quotes": len(quotes), "errors": errors, "auto_bets": auto_bets}
+    all_day_bets = _record_all_day_bets(board) if quotes else 0
+    return {"quotes": len(quotes), "errors": errors, "auto_bets": auto_bets, "all_day_bets": all_day_bets}
