@@ -441,7 +441,7 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
         )
     # CLV: quanto a odd pega superou a de fechamento (odd / fechamento − 1).
     with_close = data.loc[data["closing_odds"].notna() & data["odds"].notna()]
-    clv = (
+    clv: dict[str, Any] | None = (
         {
             "bets": int(len(with_close)),
             "average": float((with_close["odds"] / with_close["closing_odds"] - 1).mean()),
