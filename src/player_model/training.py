@@ -69,9 +69,13 @@ def _evaluate_points(
     # número não seria comparável ao MAE de minutos/rebotes/assistências,
     # nem ao MAE do modelo de taxa única de antes desta versão.
     train_pts_valid = train_valid[train_valid["true_shooting_pct"].notna()]
-    # Volume: FGA por minuto.
+    # Volume: FGA por minuto, com peso igual aos minutos: sem isso, um jogo de 3 minutos vale tanto quanto
+    # um de 35 e o modelo prevê arremessos de menos para quem arremessa muito. Medido em 2026-12-25, o mesmo
+    # peso não melhora pontos, rebotes nem assistências, por isso só entra aqui.
     fga_eval = _regression_pipeline().fit(
-        train_pts_valid[VOLUME_FEATURES], train_pts_valid["fga"] / train_pts_valid["minutes"]
+        train_pts_valid[VOLUME_FEATURES],
+        train_pts_valid["fga"] / train_pts_valid["minutes"],
+        model__sample_weight=train_pts_valid["minutes"],
     )
     predicted_fga_rate = fga_eval.predict(test_valid[VOLUME_FEATURES])
     predicted_fga = np.maximum(0.0, predicted_fga_rate * test_predicted_minutes)
@@ -189,7 +193,9 @@ def _fit_final_models(
 
     final_minutes_model = clone(minutes_eval).fit(ordered[MINUTES_FEATURES], ordered["minutes"])
     final_fga_model = clone(fga_eval).fit(
-        all_pts_valid[VOLUME_FEATURES], all_pts_valid["fga"] / all_pts_valid["minutes"]
+        all_pts_valid[VOLUME_FEATURES],
+        all_pts_valid["fga"] / all_pts_valid["minutes"],
+        model__sample_weight=all_pts_valid["minutes"],
     )
     final_ts_pct_model = clone(ts_pct_eval).fit(
         all_pts_valid[EFFICIENCY_FEATURES], all_pts_valid["true_shooting_pct"]

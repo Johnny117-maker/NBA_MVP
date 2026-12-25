@@ -449,6 +449,10 @@ Referência interpretável:
   → estimativa alternativa de pontos
 ```
 
+O treino dos FGA pesa cada jogo pelos minutos jogados. Medido em 2026-12-25
+(6.475 atuações, retreino diário), o erro médio caiu de 2,70 para 2,65
+arremessos; o mesmo peso não melhorou pontos, rebotes nem assistências.
+
 As características incluem médias recentes dos últimos 3/5/10 jogos,
 minutos e uso ofensivo, eficiência, passagem atual pelo time, descanso,
 mando de quadra e defesa adversária. Os preenchimentos da liga usam apenas

@@ -9,10 +9,12 @@ from src.player_metrics import add_efficiency_metrics, player_snapshot
 from src.player_model import (
     PTS_QUANTILE_FEATURES,
     SIMPLE_RATE_STATS,
+    VOLUME_FEATURES,
     PlayerModelBundle,
     _calibrate_minutes_predictions,
     _predict_intervals,
     _prediction_confidence,
+    _prepare,
     _rate_features,
     _temporal_train_test_split,
     over_probability,
@@ -52,6 +54,20 @@ def test_metrics_are_finite_and_non_negative(setup_model):
     assert "pts_baseline_mae" in bundle.metrics
     assert "pts_chain_mae" in bundle.metrics
     assert bundle.direct_pts_model is not None
+
+
+def test_attempts_model_weighs_games_by_minutes():
+    """Metade dos jogos é 4 arremessos em 4 min e metade 9 em 36: a taxa é 13/40, não ~0,6."""
+    raw = add_efficiency_metrics(generate_demo_player_games(games_per_team=10))
+    games = add_opponent_context(add_rolling_features(raw), generate_demo_games(number_of_games=100))
+    short = np.arange(len(games)) % 2 == 0
+    games["minutes"], games["fga"] = np.where(short, 4.0, 36.0), np.where(short, 4, 9)
+    games["true_shooting_pct"] = 0.55
+
+    bundle = train_player_models(games)
+    rate = bundle.fga_model.predict(_prepare(games)[VOLUME_FEATURES])
+
+    assert rate.mean() == pytest.approx(13 / 40, abs=0.05)
 
 
 def test_prediction_is_non_negative_and_intervals_are_ordered(setup_model):
