@@ -429,6 +429,13 @@ modelos). Os filtros afetam só essa visualização: os modelos de projeção
 jogador para calcular as médias móveis — filtrar os dados de treino por um
 recorte pequeno pioraria a previsão, não ajudaria.
 
+No jogo marcado para o dia, a aba **Projeções** mostra pontos, rebotes e
+assistências (projeção, faixa e chances de over/under) do modelo do site, que
+considera os desfalques do boletim oficial: os mesmos números do site
+(`betting/service.py::scheduled_projections`). Minutos e arremessos seguem o
+modelo da página. Trocar adversário, mando, data ou descanso é uma simulação e
+volta tudo para o modelo da página, descrito abaixo.
+
 Uma quarta aba, **Projeções**, prevê o próximo jogo de um jogador (como
 descrito no planejamento de sabermetria), com intervalo de incerteza baseado
 no erro histórico de cada modelo — o mesmo princípio do `predict_game` de

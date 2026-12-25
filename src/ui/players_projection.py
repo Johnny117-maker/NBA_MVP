@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import math
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.betting.service import scheduled_projections
 from src.data import available_teams, team_snapshot
 from src.nba_schedule import get_next_game_for_team
 from src.nba_teams import TEAM_ABBREVIATION_TO_NAME
@@ -24,10 +27,20 @@ from src.store import log_player_prediction
 from src.ui import components, states
 from src.ui.cloud import action_button
 
+STAT_LABELS = {"pts": "Pontos", "reb": "Rebotes", "ast": "Assistências"}
+
+
+def _chance_above(over: list[float], value: float) -> float:
+    """P(resultado > value) na grade do modelo do site, em que over[k] = P(resultado > k + 0,5)."""
+    if value < 0:
+        return 1.0
+    return over[math.floor(value)] if value < len(over) else 0.0
+
 
 def projection_tab(
     _load_nba_schedule,
     _train_projection_bundle,
+    db_path,
     player_games,
     player_id_by_label,
     player_options,
@@ -47,7 +60,9 @@ def projection_tab(
         "pontos, rebotes e assistências. A projeção ajusta essa base conforme minutos, "
         "forma recente, contexto do adversário e jogos já disputados na passagem pelo "
         "time atual. A referência perde peso gradualmente quando há evidências de uma "
-        "nova função. Não usa informação confirmada de lesões ou disponibilidade dos companheiros."
+        "nova função. Não usa informação confirmada de lesões ou disponibilidade dos companheiros. "
+        "Se o jogador tem jogo no dia, pontos, rebotes e assistências vêm do modelo do site, que "
+        "considera os desfalques do boletim oficial."
     )
 
     try:
@@ -290,6 +305,20 @@ def projection_tab(
         rest_days=rest_days,
         opponent_def_rating=opponent_def_rating,
     )
+    # Só no jogo marcado: mudar adversário, mando, data ou descanso é simular, e aí vale o modelo da página.
+    site = (
+        scheduled_projections(
+            db_path, target_game_date, projection_id, schedule_team_code, selected_opponent, is_home
+        )
+        if schedule_team_code and rest_days == rest_days_default
+        else {}
+    )
+    shown = replace(
+        prediction,
+        stats=prediction.stats | {stat: item["mean"] for stat, item in site.items()},
+        stats_low=prediction.stats_low | {stat: item["low"] for stat, item in site.items()},
+        stats_high=prediction.stats_high | {stat: item["high"] for stat, item in site.items()},
+    )
 
     projection_games_played = int((player_games["player_id"] == projection_id).sum())
     states.small_sample_warning(projection_games_played, threshold=15)
@@ -297,9 +326,14 @@ def projection_tab(
     st.markdown("#### Projeção do próximo jogo")
     projection_metrics = st.columns(4)
     projection_metrics[0].metric("Minutos", f"{prediction.minutes:.1f}")
-    projection_metrics[1].metric("Pontos", f"{prediction.stats['pts']:.1f}")
-    projection_metrics[2].metric("Rebotes", f"{prediction.stats['reb']:.1f}")
-    projection_metrics[3].metric("Assistências", f"{prediction.stats['ast']:.1f}")
+    for column, (stat, label) in zip(projection_metrics[1:], STAT_LABELS.items(), strict=True):
+        column.metric(label, f"{shown.stats[stat]:.1f}")
+    if site:
+        st.caption(
+            f"{', '.join(STAT_LABELS[stat] for stat in site)}: modelo do site para este jogo, com os "
+            "desfalques do boletim oficial já publicados. O resto vem do modelo desta página. Se você mudar "
+            "adversário, mando, data ou descanso, tudo volta para o modelo da página."
+        )
 
     baseline_label = snapshot.get("prev_season_label", "histórico disponível")
     st.markdown(f"#### Comparação com a temporada-base ({baseline_label})")
@@ -311,7 +345,7 @@ def projection_tab(
     )
     for column, (stat, label, baseline_key) in zip(baseline_columns, baseline_descriptions, strict=True):
         baseline_value = float(snapshot.get(baseline_key, 0.0))
-        projected_value = float(prediction.stats[stat])
+        projected_value = float(shown.stats[stat])
         column.metric(
             f"Média-base — {label}",
             f"{baseline_value:.1f}",
@@ -333,9 +367,9 @@ def projection_tab(
             selected_opponent,
             is_home,
             prediction.minutes,
-            prediction.stats["pts"],
-            prediction.stats["reb"],
-            prediction.stats["ast"],
+            shown.stats["pts"],
+            shown.stats["reb"],
+            shown.stats["ast"],
             prediction.confidence,
             target_game_date=target_game_date.isoformat(),
         )
@@ -345,14 +379,14 @@ def projection_tab(
             "do jogador para a data-alvo e o contexto de adversário/mando coincidir."
         )
 
-    st.markdown("###### Como a projeção de pontos foi montada")
+    st.markdown("###### Como o modelo desta página monta os pontos")
     chain_columns = st.columns(4)
     chain_columns[0].metric("Pontos — modelo direto", f"{prediction.stats['pts']:.1f}")
     chain_columns[1].metric("Referência FGA × TS%", f"{prediction.chain_pts:.1f}")
     chain_columns[2].metric("Arremessos previstos (FGA)", f"{prediction.projected_fga:.1f}")
     chain_columns[3].metric("Aproveitamento previsto (TS%)", f"{prediction.projected_ts_pct:.1%}")
     st.caption(
-        "A projeção principal usa um regressor direto de pontos por minuto × minutos esperados, "
+        "O modelo da página usa um regressor direto de pontos por minuto × minutos esperados, "
         "com histórico recente, volume ofensivo, eficiência, rotação e contexto. A conta FGA × TS% "
         "é exibida como referência interpretável independente; lances livres nessa referência usam "
         "a proporção histórica do próprio jogador (FTA/FGA)."
@@ -360,22 +394,10 @@ def projection_tab(
 
     interval_data = pd.DataFrame(
         {
-            "Estatística": ["Pontos", "Rebotes", "Assistências"],
-            "Mínimo": [
-                prediction.stats_low["pts"],
-                prediction.stats_low["reb"],
-                prediction.stats_low["ast"],
-            ],
-            "Central": [
-                prediction.stats["pts"],
-                prediction.stats["reb"],
-                prediction.stats["ast"],
-            ],
-            "Máximo": [
-                prediction.stats_high["pts"],
-                prediction.stats_high["reb"],
-                prediction.stats_high["ast"],
-            ],
+            "Estatística": list(STAT_LABELS.values()),
+            "Mínimo": [shown.stats_low[stat] for stat in STAT_LABELS],
+            "Central": [shown.stats[stat] for stat in STAT_LABELS],
+            "Máximo": [shown.stats_high[stat] for stat in STAT_LABELS],
         }
     )
     st.dataframe(
@@ -384,35 +406,49 @@ def projection_tab(
         use_container_width=True,
     )
     st.caption(
-        f"Confiança do modelo: {prediction.confidence}. "
+        f"Confiança do modelo da página: {prediction.confidence}. "
         "É uma classe de incerteza relativa baseada no erro histórico, quantidade de histórico "
         "e estabilidade do stint — não uma probabilidade de acerto. O intervalo é experimental "
         "e sua cobertura deve ser acompanhada na auditoria das previsões resolvidas."
     )
 
     st.markdown("#### Probabilidade de over/under")
-    stat_labels = {"pts": "Pontos", "reb": "Rebotes", "ast": "Assistências"}
     col_stat, col_line = st.columns(2)
     with col_stat:
         over_under_stat = st.selectbox(
-            "Estatística", list(stat_labels.keys()), format_func=lambda key: stat_labels[key]
+            "Estatística", list(STAT_LABELS), format_func=lambda key: STAT_LABELS[key]
         )
     with col_line:
-        default_line = round(prediction.stats[over_under_stat] * 2) / 2
+        default_line = round(shown.stats[over_under_stat] * 2) / 2
         line = st.number_input("Line", value=default_line, step=0.5)
 
-    over_pct = over_probability(prediction.stats[over_under_stat], bundle.residual_std[over_under_stat], line)
+    grid = site[over_under_stat]["over"] if over_under_stat in site else None
+    if grid:  # em linha inteira, o empate não conta para nenhum dos dois lados
+        over_pct = _chance_above(grid, line)
+        under_pct = 1 - _chance_above(grid, math.ceil(line) - 1)
+    else:
+        over_pct = over_probability(shown.stats[over_under_stat], bundle.residual_std[over_under_stat], line)
+        under_pct = 1 - over_pct
     over_under_columns = st.columns(2)
     over_under_columns[0].metric(f"Over {line:g}", f"{over_pct:.0%}")
-    over_under_columns[1].metric(f"Under {line:g}", f"{1 - over_pct:.0%}")
+    over_under_columns[1].metric(f"Under {line:g}", f"{under_pct:.0%}")
     st.caption(
-        "Probabilidade estatística calculada a partir da previsão do modelo e do seu erro "
-        "histórico (assumindo distribuição normal em torno da previsão) — não é uma odds de "
+        (
+            "Probabilidade do modelo do site para este jogo"
+            if grid
+            else "Probabilidade estatística calculada a partir da previsão do modelo e do seu erro "
+            "histórico (assumindo distribuição normal em torno da previsão)"
+        )
+        + " — não é uma odds de "
         "mercado nem orientação de aposta; o projeto não usa odds."
     )
 
     st.markdown("#### Distribuição de resultados")
-    buckets = range_probabilities(prediction.stats[over_under_stat], bundle.residual_std[over_under_stat])
+    buckets = range_probabilities(shown.stats[over_under_stat], bundle.residual_std[over_under_stat])
+    if grid:  # mesmas faixas, com as chances do modelo do site
+        for bucket in buckets:
+            above_low, above_high = (_chance_above(grid, bucket[edge]) for edge in ("low", "high"))
+            bucket["probability"] = max(0.0, above_low - above_high)
     distribution_figure = go.Figure(
         go.Bar(
             x=[bucket["label"] for bucket in buckets],
@@ -425,18 +461,18 @@ def projection_tab(
     distribution_figure.update_layout(
         yaxis_tickformat=".0%",
         yaxis_title="Probabilidade",
-        xaxis_title=stat_labels[over_under_stat],
+        xaxis_title=STAT_LABELS[over_under_stat],
         height=320,
         margin=dict(t=10, b=10),
     )
     st.plotly_chart(distribution_figure, use_container_width=True)
     st.caption(
         "Faixas geradas a partir da própria previsão: largura = erro histórico do modelo "
-        "arredondado (mínimo 1), 5 faixas centradas na projeção. Mesma aproximação normal do "
-        "over/under acima, fatiada em vários pontos de corte."
+        "arredondado (mínimo 1), 5 faixas centradas na projeção. Mesmas chances do over/under "
+        "acima, fatiadas em vários pontos de corte."
     )
 
-    st.markdown("#### Qualidade do modelo (erro médio absoluto)")
+    st.markdown("#### Qualidade do modelo da página (erro médio absoluto)")
     quality_metrics = st.columns(4)
     quality_metrics[0].metric("Minutos", f"{bundle.metrics['minutes_mae']:.1f}")
     quality_metrics[1].metric("Pontos", f"{bundle.metrics['pts_mae']:.1f}")

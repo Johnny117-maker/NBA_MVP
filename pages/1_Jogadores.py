@@ -146,6 +146,7 @@ with tab_projection:
     players_projection.projection_tab(
         _load_nba_schedule,
         _train_projection_bundle,
+        DEFAULT_DB_PATH,
         player_games,
         player_id_by_label,
         player_options,

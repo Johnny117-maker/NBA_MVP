@@ -22,6 +22,7 @@ from ..daily_games import EASTERN
 from ..data_quality import bulletin_usable
 from ..entity_ids import normalized_name
 from ..injuries import injury_snapshot
+from ..live_providers import team_code
 from ..live_store import get_state, read_live_games, set_state
 from ..live_types import LiveGame, utc_now
 from . import grading
@@ -436,6 +437,22 @@ def _ml_projection(
             ).replace(",", "."),
         }
     }
+
+
+def scheduled_projections(
+    db_path: str | Path, day: date, player_id: int, team: str, opponent: str | None, is_home: bool
+) -> dict[str, dict]:
+    """Pontos, rebotes e assistências do modelo do site para o jogo marcado nesse dia, por mercado.
+
+    Vazio quando times e mando não são os de um jogo da agenda do dia ou o jogador não foi projetado.
+    """
+    code, rival = team_code(team), team_code(opponent)
+    pair = (code, rival) if is_home else (rival, code)
+    if not any((g.home, g.away) == pair for g in read_live_games(db_path, day.isoformat())):
+        return {}
+    players = (get_state(db_path, ML_STATE_PREFIX + day.isoformat(), None) or {}).get("players") or {}
+    found = {market: players.get(f"{player_id}|{market}") for market in ("pts", "reb", "ast")}
+    return {market: item for market, item in found.items() if item and item.get("team") in (None, code)}
 
 
 def _game_card(
