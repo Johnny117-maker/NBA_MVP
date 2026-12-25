@@ -333,6 +333,11 @@ def opponent_zone_defense(shots: pd.DataFrame) -> pd.DataFrame:
 DEFENSE_PRIOR_GAMES = 20
 
 
+def _shrunk_index(per_game: pd.Series, league: pd.Series | float, games: pd.Series) -> pd.Series:
+    """Quanto a defesa foge da liga (0,10 = +10%), encolhido pela amostra."""
+    return (per_game / league - 1) * games / (games + DEFENSE_PRIOR_GAMES)
+
+
 def add_points_allowed_per_game(defense: pd.DataFrame, shots: pd.DataFrame) -> pd.DataFrame:
     """Pontos cedidos por jogo em cada zona e quanto isso foge da liga (`defense_index`: 0,10 = +10%).
 
@@ -346,8 +351,26 @@ def add_points_allowed_per_game(defense: pd.DataFrame, shots: pd.DataFrame) -> p
     data["points_per_game_against"] = data["points_against"] / team_games
     league = data.groupby("shot_zone_basic")["points_against"].transform("sum") / games.sum()
     data["league_points_per_game_against"] = league
-    ratio = data["points_per_game_against"] / league.where(league > 0)
-    data["defense_index"] = (ratio - 1) * team_games / (team_games + DEFENSE_PRIOR_GAMES)
+    data["defense_index"] = _shrunk_index(
+        data["points_per_game_against"], league.where(league > 0), team_games
+    )
+    return data
+
+
+def free_throws_allowed_per_game(history: pd.DataFrame) -> pd.DataFrame:
+    """Lances livres convertidos que cada defesa (índice: sigla) cede por jogo, no formato das zonas.
+
+    Mesmo peso da amostra das zonas: medido em 2026-12-25, a confiabilidade na temporada é 0,67 e o efeito
+    previu os jogos seguintes (inclinação 0,93; IC 95% 0,32 a 1,52). Somado ao das zonas, contra os pontos
+    reais: 0,83 (0,36 a 1,29) em 4.834 atuações.
+    """
+    data = history.groupby("opponent").agg(
+        points_against=("ftm", "sum"), attempts_against=("fta", "sum"), games=("game_id", "nunique")
+    )
+    league = data["points_against"].sum() / data["games"].sum()
+    data["points_per_game_against"] = data["points_against"] / data["games"]
+    data["league_points_per_game_against"] = league
+    data["defense_index"] = _shrunk_index(data["points_per_game_against"], league, data["games"])
     return data
 
 

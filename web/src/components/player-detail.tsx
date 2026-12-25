@@ -8,6 +8,7 @@ import { type FilterOptions, filterQuery, GameFilters, NO_FILTERS } from "@/comp
 import { PlayTypes } from "@/components/play-types";
 import { ShotZones } from "@/components/shot-zones";
 import { SimilarPlayers } from "@/components/similar-players";
+import { type Comparison, SourceComparison } from "@/components/source-comparison";
 import { type Profile, type RecentGame, useApi } from "@/lib/api";
 import { num, pct } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -36,7 +37,7 @@ interface PlayerDetail {
     model: string;
   } | null;
   hit_rates: HitRate[];
-  quotes: { side: string; line: number; odds: number; bookmaker: string; implied_probability: number; fair_probability: number | null }[];
+  comparison: Comparison | null;
   opponent: string | null;
 }
 
@@ -73,11 +74,7 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
   const shown = size == null ? data.games : data.games.slice(-size);
   const selected = data.hit_rates.find((r) => r.window === windowKey);
   const seasonRate = data.hit_rates.find((r) => r.window === "Temporada");
-  // Cotação na linha da análise. Sem margem só quando a casa cota os dois lados (fair); senão, a implícita
-  // do próprio lado, com margem, sem inverter.
-  const atLine = data.quotes.filter((q) => q.line === rateLine);
-  const quote = atLine.find((q) => q.fair_probability != null) ?? atLine[0] ?? null;
-  const fairOver = quote?.fair_probability != null ? (quote.side === "Over" ? quote.fair_probability : 1 - quote.fair_probability) : null;
+  const historyLabel = filterQuery(filters) ? "Jogos do recorte" : "Temporada";
 
   return (
     <div className="space-y-4 rounded-xl border border-border bg-card p-4">
@@ -119,27 +116,21 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
         ))}
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-[minmax(0,14rem)_minmax(0,1fr)]">
         <StatTile
           label="Projeção (não é resultado)"
           value={num(p?.mean)}
           detail={p ? `${p.model} · 80%: ${num(p.low, 0)}–${num(p.high, 0)} · ${num(p.minutes, 0)} min` : "Sem projeção"}
         />
-        <StatTile
-          label={p ? `Over ${num(p.line)}` : "Over"}
-          value={pct(p?.over)}
-          detail={p ? `Probabilidade estimada · linha: ${p.line_source}` : undefined}
-        />
-        <StatTile label={p ? `Under ${num(p.line)}` : "Under"} value={pct(p?.under)} detail={p ? `Sem calibração: Over ${pct(p.raw_over)}` : undefined} />
-        <StatTile
-          label="Odds de hoje"
-          value={quote ? (fairOver != null ? `${pct(fairOver)} Over` : `${pct(quote.implied_probability)} ${quote.side}`) : "—"}
-          detail={
-            quote
-              ? `${quote.bookmaker}: ${quote.side} ${num(quote.line)} @ ${num(quote.odds, 2)} · implícita ${fairOver != null ? "sem margem" : "com margem da casa"}`
-              : "Sem cotação de casa nesta linha hoje"
-          }
-        />
+        {p && data.comparison && (
+          <SourceComparison
+            data={data.comparison}
+            line={p.line}
+            lineSource={p.line_source}
+            model={{ label: p.model, over: p.over, under: p.under, rawOver: p.raw_over }}
+            history={seasonRate ? { label: historyLabel, games: seasonRate.games, over: seasonRate.over, under: seasonRate.under } : null}
+          />
+        )}
       </div>
 
       <GameFilters
@@ -184,12 +175,6 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
             );
           })}
         </div>
-        {fairOver != null && seasonRate && seasonRate.games > 0 && (
-          <p className="text-xs text-muted-foreground">
-            {filterQuery(filters) ? "Jogos do recorte" : "Temporada"}: {pct(seasonRate.over / seasonRate.games, 0)} Over contra {pct(fairOver, 0)} implícito nas odds (sem margem). Frequência passada não
-            ajusta adversário, minutos nem amostra.
-          </p>
-        )}
       </div>
 
       <div>

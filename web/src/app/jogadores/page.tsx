@@ -19,7 +19,7 @@ export default function PlayersPage() {
   return (
     <>
       <PageHeader eyebrow="Player Explorer" title="Explorar jogadores" description="Histórico, consistência e projeção calibrada em qualquer um dos 11 mercados." />
-      <div className="grid gap-6 lg:grid-cols-[18rem_1fr]">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[18rem_minmax(0,1fr)]">
         <div className="space-y-2">
           <label className="relative block">
             <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />

@@ -167,7 +167,12 @@ def test_jogadores_e_times(client):
     # Sem linha informada vale a linha da casa no quadro de hoje (17,5), não a referência estatística.
     default = client.get("/api/players/1", params={"market": "pts"}).json()
     assert default["projection"]["line"] == 17.5 and default["projection"]["line_source"] == "Casa: Casa"
-    assert {q["side"] for q in default["quotes"]} <= {"Over", "Under"} and default["quotes"]
+    # Lado a lado: mercado 50/50 (1,95 nos dois lados) e a mesma média que o card do quadro usa.
+    sides = default["comparison"]["sides"]
+    assert sides["Over"]["market"] == pytest.approx(0.5) and sides["Over"]["two_sided"]
+    assert sides["Over"]["average"] == pytest.approx((default["projection"]["over"] + 0.5) / 2)
+    assert sides["Under"]["average"] == pytest.approx((default["projection"]["under"] + 0.5) / 2)
+    assert detail["comparison"]["sides"] == {} and detail["comparison"]["pick"] is None  # PRA sem cotação
     assert default["opponent"] == "BBB"
     assert client.get("/api/players/1", params={"market": "xyz"}).status_code == 422
     assert client.get("/api/players/999").status_code == 404

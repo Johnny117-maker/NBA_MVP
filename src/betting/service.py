@@ -280,6 +280,38 @@ def _fair_or_typical(quote: dict | None, odds: float, overround: float) -> float
     return (quote or {}).get("fair_probability") or implied_probability(odds) / overround
 
 
+def compare_sources(cards: list[dict], line: float) -> dict:
+    """Mercado e média com o modelo em cada lado cotado na linha, e o lado mais provável.
+
+    `cards`: os do quadro para um jogador e mercado. A média e as exclusões são as do próprio card, para o
+    painel não divergir do quadro nem apontar o que ele exclui (Under com a projeção acima da linha).
+    """
+    quoted = [c for c in cards if c["line"] == line and c["odds"]]
+    sides = {
+        c["side"]: {
+            "market": _fair_or_typical(c, c["odds"], PROP_OVERROUND),
+            "two_sided": c["fair_probability"] is not None,
+            "average": c["hit_probability"],
+            "odds": c["odds"],
+            "bookmaker": c["bookmaker"],
+        }
+        for c in quoted
+    }
+    if not quoted:
+        return {"sides": sides, "pick": None, "note": "Sem cotação de casa nesta linha hoje", "risks": []}
+    best = max(quoted, key=lambda c: c["hit_probability"])
+    pick, note = None, None
+    if best["hit_probability"] < 0.5:
+        note = "Nenhum lado cotado chega a 50%"
+    elif grading.under_against_projection(best["side"], best["projection"], line):
+        note = grading.UNDER_ABOVE_PROJECTION
+    elif not best["top_pick_eligible"]:
+        note = "Jogador fora da partida ou com poucos jogos na temporada"
+    else:
+        pick = {"side": best["side"], "probability": best["hit_probability"]}
+    return {"sides": sides, "pick": pick, "note": note, "risks": best["risks"]}
+
+
 def _quote_age(updated_at: str | None, now: datetime) -> float | None:
     stamp = pd.to_datetime(updated_at, utc=True, errors="coerce")
     return None if pd.isna(stamp) else max(0.0, (now - stamp.to_pydatetime()).total_seconds() / 60)

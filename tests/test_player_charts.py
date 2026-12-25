@@ -2,13 +2,43 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pandas as pd
 import pytest
 
+from src.betting import grading
 from src.betting.markets import filter_games, game_context, hit_rates
+from src.betting.service import compare_sources
 from src.shot_connector import SHOT_COLUMNS
 from src.shot_storage import upsert_player_shots
 from tests.test_api import client  # noqa: F401  (fixture: banco temporário e segredos isolados)
+
+
+def _card(side: str, hit: float, projection: float, **extra) -> dict:
+    eligible = not grading.under_against_projection(side, projection, 20.5)
+    return {
+        "side": side, "line": 20.5, "odds": 1.9, "bookmaker": "Casa", "fair_probability": 0.5,
+        "hit_probability": hit, "projection": projection, "top_pick_eligible": eligible, "risks": [],
+    } | extra  # fmt: skip
+
+
+def test_lado_a_lado_segue_as_regras_do_quadro():
+    def result(*cards, line=20.5):
+        return compare_sources(list(cards), line)
+
+    # Under mais provável, mas com a projeção acima da linha: a plataforma não aponta lado nenhum.
+    blocked = result(_card("Over", 0.47, 21.0), _card("Under", 0.53, 21.0))
+    assert blocked["pick"] is None and blocked["note"] == grading.UNDER_ABOVE_PROJECTION
+    under = result(_card("Over", 0.45, 19.0), _card("Under", 0.55, 19.0))
+    assert under["pick"] == {"side": "Under", "probability": 0.55} and under["note"] is None
+    out = result(_card("Over", 0.6, 22.0, top_pick_eligible=False))
+    assert out["pick"] is None and "fora" in out["note"]
+    # Um lado só, com menos de 50%: não vira indicação do lado que a casa não cota.
+    one = result(_card("Over", 0.4, 19.0, fair_probability=None))
+    assert one["pick"] is None and set(one["sides"]) == {"Over"}
+    assert one["sides"]["Over"]["market"] == pytest.approx(1 / 1.9 / 1.067)
+    assert result(_card("Over", 0.6, 22.0), line=25.5)["sides"] == {}
 
 
 def test_companheiro_trocado_nao_conta_como_desfalque_fora_do_periodo_no_time():
@@ -93,6 +123,12 @@ def test_zonas_do_jogador_contra_liga_e_defesa(client, monkeypatch):  # noqa: F8
         *(_shot(20 + i, 2, "Chicago Bulls", "Miami Heat", "Restricted Area", False, False) for i in range(4)),
     ]
     upsert_player_shots(pd.DataFrame(shots), store.DEFAULT_DB_PATH)
+    # Box de Atlanta x Boston: cada um dos 3 de Atlanta converte 5 lances livres; os de Boston, 3.
+    with sqlite3.connect(store.DEFAULT_DB_PATH) as db:
+        db.execute("UPDATE player_game_stats SET fta = 6, ftm = CASE team WHEN 'AAA' THEN 5 ELSE 3 END")
+        for old, new in (("AAA", "ATL"), ("BBB", "BOS")):
+            db.execute("UPDATE player_game_stats SET team = ? WHERE team = ?", (new, old))
+            db.execute("UPDATE player_game_stats SET opponent = ? WHERE opponent = ?", (new, old))
 
     # Amostra de 4 arremessos cedidos: abaixo do mínimo padrão, a defesa fica sem posição.
     zone = client.get("/api/players/1/shots", params={"opponent": "BOS"}).json()["zones"][0]
@@ -105,17 +141,26 @@ def test_zonas_do_jogador_contra_liga_e_defesa(client, monkeypatch):  # noqa: F8
     rim = zones["Restricted Area"]
     assert (rim["attempts"], rim["makes"], rim["points"]) == (4, 3, 6)
     assert rim["fg_pct"] == pytest.approx(0.75) and rim["frequency"] == pytest.approx(4 / 6)
-    assert rim["points_share"] == pytest.approx(6 / 9)
+    # Por jogo: 2 pontos no aro, 1 de três e 5 de lance livre.
+    assert rim["points_share"] == pytest.approx(2 / 8)
     assert rim["league_fg_pct"] == pytest.approx(3 / 8)  # 8 tentativas no aro na base, 3 certas
     assert (rim["rank"], rim["teams"]) == (1, 2)
     # Aro: Boston cede 6 pontos em 3 jogos (2,0) e a liga 6 em 6 (1,0): +100%, encolhido por 3/(3 + 20).
     assert rim["points_per_game_against"] == pytest.approx(2.0)
     assert rim["defense_index"] == pytest.approx(3 / 23)
     assert rim["matchup_points"] == pytest.approx(6 / 3 * 3 / 23)  # 2 pontos por jogo do jogador no aro
-    assert data["matchup_total"] == pytest.approx(rim["matchup_points"])  # três: defesa sem amostra
+    # Lances livres: Boston cede 15 por jogo e a liga 12 (+25%), encolhido por 20/(20 + 20).
+    free = data["free_throws"]
+    assert (free["makes"], free["attempts"], free["rank"], free["teams"]) == (100, 120, 1, 2)
+    assert free["fg_pct"] == pytest.approx(5 / 6) and free["league_fg_pct"] == pytest.approx(8 / 12)
+    assert (free["points_share"], free["points_per_game_against"]) == pytest.approx((5 / 8, 15.0))
+    assert free["matchup_points"] == pytest.approx(5 * 0.25 / 2)
+    # Total = aro + lances livres; na zona de três a defesa não tem amostra.
+    assert data["matchup_total"] == pytest.approx(rim["matchup_points"] + free["matchup_points"])
     assert zones["Above the Break 3"]["matchup_points"] is None
     assert zones["Above the Break 3"]["points"] == 3
     # Sem adversário válido não há colunas de defesa; jogador sem arremessos devolve vazio.
     unknown = client.get("/api/players/1/shots", params={"opponent": "XXX"}).json()
     assert "rank" not in unknown["zones"][0] and unknown["matchup_total"] is None
+    assert "rank" not in unknown["free_throws"]
     assert client.get("/api/players/999/shots").json()["zones"] == []

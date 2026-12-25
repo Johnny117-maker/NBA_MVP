@@ -63,7 +63,7 @@ PLAYER_ROW = {"player_id", "player_name", "team", "games"}
 # web/src/components/player-detail.tsx — PlayerDetail
 PLAYER_DETAIL = {
     "player_id", "player_name", "team", "market", "market_label", "markets", "profile", "projection",
-    "hit_rates", "quotes", "opponent", "games", "filter_options",
+    "hit_rates", "comparison", "opponent", "games", "filter_options",
 }  # fmt: skip
 PLAYER_PROJECTION = {
     "mean", "minutes", "line", "line_source", "over", "under", "raw_over", "low", "high", "model",
@@ -71,9 +71,11 @@ PLAYER_PROJECTION = {
 TEAMMATE = {"player_id", "player_name", "missed", "minutes"}
 HIT_RATE = {"window", "games", "over", "under", "push", "mean", "median"}
 RECENT_GAME_DETAIL = RECENT_GAME | {"is_home", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta"}
-QUOTE = {"side", "line", "odds", "bookmaker", "implied_probability", "fair_probability"}
+# web/src/components/source-comparison.tsx — Comparison
+COMPARISON = {"sides", "pick", "note", "risks"}
+COMPARISON_SIDE = {"market", "two_sided", "average", "odds", "bookmaker"}
 # web/src/components/shot-zones.tsx — ShotZones
-SHOTS = {"season", "games", "attempts", "zones", "opponent", "matchup_total"}
+SHOTS = {"season", "games", "attempts", "zones", "opponent", "matchup_total", "free_throws"}
 ZONE = {
     "shot_zone_basic", "zone_label", "attempts", "makes", "points", "fg_pct", "frequency", "points_share",
     "points_per_shot", "league_fg_pct", "diff_fg_pct", "shrunk_fg_pct", "points_per_game",
@@ -207,8 +209,10 @@ def test_contrato_de_jogadores_e_times(client):  # noqa: F811
     )
     for row in detail["filter_options"]["teammates"]:
         _has(row, TEAMMATE, "PlayerDetail.filter_options.teammates")
-    for row in client.get("/api/players/1", params={"market": "pts"}).json()["quotes"]:
-        _has(row, QUOTE, "PlayerDetail.quotes")
+    _has(detail["comparison"], COMPARISON, "Comparison")
+    assert detail["comparison"]["sides"]
+    for row in detail["comparison"]["sides"].values():
+        _has(row, COMPARISON_SIDE, "Comparison.sides")
     _has(client.get("/api/players/1/shots").json(), SHOTS, "ShotZones")
     leaders = client.get("/api/players/leaders", params={"market": "pts", "min_games": 5, "limit": 40}).json()
     assert leaders

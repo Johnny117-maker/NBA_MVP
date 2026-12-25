@@ -31,6 +31,9 @@ interface Zone {
   teams?: number | null;
 }
 
+/** Mesmos campos de uma zona; aqui `fg_pct` é o aproveitamento nos lances livres. */
+type FreeThrows = Omit<Zone, "shot_zone_basic" | "points" | "frequency" | "points_per_shot" | "shrunk_fg_pct">;
+
 interface ShotZonesData {
   season: string | null;
   games: number;
@@ -38,6 +41,7 @@ interface ShotZonesData {
   zones: Zone[];
   opponent: string | null;
   matchup_total: number | null;
+  free_throws: FreeThrows | null;
 }
 
 // Meia quadra em décimos de pé, cesta em (0, 52,5) e linha de fundo no topo (medidas oficiais da NBA).
@@ -130,6 +134,8 @@ export function ShotZones({ playerId, opponent }: { playerId: number; opponent: 
   const zones = new Map(data.zones.map((z) => [z.shot_zone_basic, z]));
   const hasDefense = data.opponent != null && data.zones.some((z) => z.rank != null);
   const mode = hasDefense ? chosen : "jogador";
+  const free = data.free_throws;
+  const freeEffect = free?.matchup_points ?? null;
 
   return (
     <div className="space-y-3">
@@ -173,7 +179,10 @@ export function ShotZones({ playerId, opponent }: { playerId: number; opponent: 
             <p className="text-sm">
               Efeito somado da defesa: <strong className="tabular">{effect(data.matchup_total, 1)} pts por jogo</strong>
               <span className="block text-xs text-muted-foreground">
-                Só arremessos, sem lances livres. É um ajuste pequeno, já reduzido pela amostra, e não entra na projeção.
+                {freeEffect != null
+                  ? `Arremessos ${effect(data.matchup_total - freeEffect, 2)} e lances livres ${effect(freeEffect, 2)}. `
+                  : "Só arremessos, sem lances livres. "}
+                É um ajuste pequeno, já reduzido pela amostra, e não entra na projeção.
               </span>
             </p>
           )}
@@ -182,7 +191,7 @@ export function ShotZones({ playerId, opponent }: { playerId: number; opponent: 
           <table className="tabular w-full text-xs whitespace-nowrap">
             <thead>
               <tr className="border-b border-border text-muted-foreground">
-                {["Zona", "Conv./Tent.", "FG%", "Liga", "% pts", ...(hasDefense ? [`${data.opponent} cede`, "Efeito"] : [])].map((h, i) => (
+                {["Zona", "Conv./Tent.", "Acerto", "Liga", "% pts", ...(hasDefense ? [`${data.opponent} cede`, "Efeito"] : [])].map((h, i) => (
                   <th key={h} className={cn("px-2 py-1.5 font-medium", i ? "text-right" : "text-left")}>
                     {h}
                   </th>
@@ -190,8 +199,8 @@ export function ShotZones({ playerId, opponent }: { playerId: number; opponent: 
               </tr>
             </thead>
             <tbody>
-              {data.zones.map((z) => (
-                <tr key={z.shot_zone_basic} className="border-b border-border/60 last:border-0">
+              {[...data.zones, ...(free ? [free] : [])].map((z) => (
+                <tr key={z.zone_label} className="border-b border-border/60 last:border-0">
                   <td className="px-2 py-1.5">{z.zone_label}</td>
                   <td className="px-2 py-1.5 text-right">
                     {z.makes}/{z.attempts}
@@ -205,7 +214,7 @@ export function ShotZones({ playerId, opponent }: { playerId: number; opponent: 
                   <td className="px-2 py-1.5 text-right">{pct(z.points_share, 0)}</td>
                   {hasDefense && (
                     <>
-                      <td className="px-2 py-1.5 text-right" title={`Pontos por jogo na zona, posição entre ${z.teams} times (1º = cede mais). Média da liga: ${num(z.league_points_per_game_against)}`}>
+                      <td className="px-2 py-1.5 text-right" title={`Pontos por jogo, posição entre ${z.teams} times (1º = cede mais). Média da liga: ${num(z.league_points_per_game_against)}`}>
                         {z.points_per_game_against != null ? `${num(z.points_per_game_against)} · ${z.rank}º` : "—"}
                       </td>
                       <td className="px-2 py-1.5 text-right font-medium">{z.matchup_points != null ? effect(z.matchup_points, 2) : "—"}</td>
