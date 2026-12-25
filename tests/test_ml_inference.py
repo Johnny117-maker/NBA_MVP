@@ -277,7 +277,8 @@ def test_rollback_restaura_as_variaveis_do_modelo(tmp_path, small_policy, monkey
     )
     for features in (["pts_mean10", "minutes_5"], ["pts_mean3"]):  # 1º modelo, depois um 2º que o substitui
         report, rows = _gate_rows(gain=0.10)
-        registry.register_experiment(path, _payload(report | {"features": features}), rows)
+        in_use = rows.assign(p_selected=rows["p_metodo_atual"])  # o que está no ar é pior
+        registry.register_experiment(path, _payload(report | {"features": features}), rows, in_use)
     args = (boxes, _nba_history(boxes), [_game(day.isoformat())], day, path, ["pts"])
     inference.project_day(*args)
     registry.rollback(path, "pts")

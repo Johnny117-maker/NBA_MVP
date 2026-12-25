@@ -120,10 +120,14 @@ def _gate_rows(gain: float, folds: int = 5, n: int = 1500, seed: int = 0):
         candidate = actual + rng.normal(0, 4 * (1 - gain), n)
         over = (actual > 9.5).astype(float)
         p = np.full(n, over.mean())
+        # Chance calibrada de quem sabe um pouco mais que a taxa constante.
+        hint = np.where(rng.random(n) < 0.7, over, 1 - over)
+        informed = pd.Series(over).groupby(hint).transform("mean").to_numpy()
         parts.append(pd.DataFrame({
             "fold": f"F{k}", "market": "pts", "game_id": rng.integers(0, 300, n) + 1000 * k, "actual": actual,
             "pred_selected": candidate, "pred_metodo_atual": current, "over": over,
-            "p_selected": p, "p_metodo_atual": p,
+            "p_selected": informed, "p_metodo_atual": p, "p_constante": p, "player_id": np.arange(n),
+            "game_date": pd.Timestamp("2026-12-26") - pd.Timedelta(days=30 * (folds - 1 - k)),
         }))  # fmt: skip
         mae = lambda x, a=actual: float(np.mean(np.abs(x - a)))  # noqa: E731
         reports.append({
@@ -176,6 +180,38 @@ def test_relatorio_da_sombra_exige_jogos_e_intervalo():
     assert registry.shadow_report(antigas) == [] == registry.shadow_report(antigas.head(0))
 
 
+def test_promocao_exige_ganhar_da_melhor_referencia():
+    report, rows = _gate_rows(gain=0.10)
+    good = registry.evaluate_market(report, rows, ["pts_mean10"])
+    assert good["against_best"]["ci95"][1] < 0 and good["against_best"]["reserved"]["games"] >= 50
+    # Vence o método atual com folga, mas empata com o modelo que já está no ar.
+    tie = registry.evaluate_market(report, rows, ["pts_mean10"], production=rows)
+    assert tie["against_best"]["reference"] == "producao" and not tie["checks"]["log_loss"]
+    # Produção sem previsão para parte das linhas: não dá para comparar, não promove.
+    partial = registry.evaluate_market(report, rows, ["pts_mean10"], production=rows.iloc[1:])
+    assert not partial["checks"]["log_loss"] and not partial["approved"]
+
+
+def test_janela_reservada_e_so_de_jogos_nunca_vistos(tmp_path):
+    report, rows = _gate_rows(gain=0.10)
+    seen = registry.evaluate_market(report, rows, ["pts_mean10"], seen="2026-12-26")
+    assert not seen["checks"]["janela_reservada"] and seen["checks"]["log_loss"] and not seen["approved"]
+    # Ganha no conjunto e perde nos jogos novos: reprovado.
+    worse = rows.copy()
+    fresh = worse["game_date"].eq(pd.Timestamp("2026-12-26"))
+    worse.loc[fresh, "p_selected"] = worse.loc[fresh, "p_constante"] - 0.1
+    failed = registry.evaluate_market(report, worse, ["pts_mean10"])
+    assert failed["checks"]["log_loss"] and not failed["checks"]["janela_reservada"]
+    # Cada tentativa registrada gasta os jogos que viu, mesmo reprovada.
+    path = tmp_path / "registry.sqlite"
+    assert registry.seen_until(path) == registry.SEEN_UNTIL
+    payload = _payload(report) | {"data": {"first_day": "2022-10-18", "last_day": "2027-01-10"}}
+    registry.register_experiment(path, payload, worse)
+    assert registry.seen_until(path) == "2027-01-10"
+    again = registry.register_experiment(path, payload, rows)
+    assert again["attempt"] == 2 and not again["decisions"]["pts"]["approved"]
+
+
 def _payload(report):
     return {"data": {"first_day": "2022-10-18", "last_day": "2026-12-01"}, "features": ["pts_mean10"],
             "folds": [], "markets": [report]}  # fmt: skip
@@ -187,7 +223,10 @@ def test_registro_append_only_promocao_e_rollback(tmp_path):
     first = registry.register_experiment(path, _payload(report), rows)
     assert first["decisions"]["pts"]["approved"]
     assert registry.production_model(path, "pts")["id"] == f"pts-{first['id']}"
-    second = registry.register_experiment(path, _payload(report), rows)
+    blind = registry.register_experiment(path, _payload(report), rows)  # sem as previsões da produção
+    assert not blind["decisions"]["pts"]["approved"]
+    older = rows.assign(p_selected=rows["p_metodo_atual"])  # o modelo no ar era pior
+    second = registry.register_experiment(path, _payload(report), rows, older)
     assert registry.production_model(path, "pts")["id"] == f"pts-{second['id']}"
     status = registry.model_status(path).set_index("model_id")["status"]
     assert status[f"pts-{first['id']}"] == "aposentado"

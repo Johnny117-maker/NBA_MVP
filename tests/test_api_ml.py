@@ -27,7 +27,6 @@ def test_rotas_ml_com_experimento(client):
     report, rows = _gate_rows(gain=0.10)
     extra = _error_rows(b2b_bias=2.0, folds=5, n=1500)
     rows = rows.join(extra.drop(columns=[c for c in extra if c in rows]))
-    rows["game_date"] = extra["game_date"]
     for fold in report["folds"]:
         fold |= {
             "train_rows": 1,

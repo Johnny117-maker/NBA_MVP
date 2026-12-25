@@ -39,6 +39,8 @@ const CHECK_LABEL: Record<string, string> = {
   melhora_minima: "Melhora ≥ 1%",
   consistencia: "Melhor em ≥ 75% das janelas",
   intervalo_confianca: "IC 95% abaixo de zero",
+  log_loss: "Log loss melhor que a melhor referência",
+  janela_reservada: "Melhor em jogos nunca vistos",
   calibracao_brier: "Brier ≤ atual e constante",
   calibracao_ece: "ECE ≤ 0,03",
   sem_vazamento: "Sem variáveis tardias",

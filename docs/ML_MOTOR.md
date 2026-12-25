@@ -25,6 +25,7 @@ LightGBM e CatBoost não foram adicionados: não estão instalados, e o gradient
 ```bash
 python scripts/ml_train.py                  # baixa o histórico que faltar e roda tudo
 python scripts/ml_train.py --no-download    # só com o que já está em cache
+python scripts/ml_train.py --explorar       # testa uma ideia sem gastar a janela reservada
 python scripts/ml_train.py --markets pts reb --learners ridge xgboost
 ```
 
@@ -53,11 +54,15 @@ São 9 janelas: 2024-25 (4), 2025-26 (4) e 2026-27 (1). As variáveis de um jogo
 | Melhora mínima | MAE pelo menos 1% menor que o método atual |
 | Consistência | Melhor em ≥ 75% das janelas |
 | Intervalo de confiança | IC 95% da diferença de erro abaixo de zero (bootstrap por jogo) |
+| Log loss | IC 95% da diferença abaixo de zero contra a **melhor** referência nas mesmas linhas: modelo em produção, método atual ou taxa constante |
+| Janela reservada | Também melhor nos jogos que nenhuma tentativa anterior viu: ≥ 1 000 previsões e ≥ 50 jogos |
 | Calibração (Brier) | ≤ método atual e ≤ probabilidade constante |
 | Calibração (ECE) | ≤ 0,03 |
 | Sem vazamento | Nenhuma variável tardia |
 
 O que vai para produção é a **política** "treinar todos e usar o melhor na validação", porque é ela que o walk-forward testa de ponta a ponta. Um candidato reprovado fica registrado com o motivo. Promover outro aposenta o anterior, e `registry.rollback(path, mercado)` reativa o anterior. Nenhum registro é apagado.
+
+**Janela reservada:** toda rodada do `ml_train.py` fica registrada, aprovada ou não, e gasta os jogos que viu; a prova da próxima são os jogos depois deles (e depois de 25/12/2026, dia até onde foram os experimentos feitos fora do registro). Para testar uma ideia sem gastar essa prova, rode com `--explorar`: a rodada usa só jogos já vistos, fica registrada e não promove. Quando o candidato muda as variáveis, a rodada treina também as do modelo em produção nas mesmas janelas, o que dobra o tempo do mercado. Um retreino com as mesmas variáveis empata com a produção e não a substitui; isso não envelhece o modelo, porque o ajuste do dia já treina com os jogos até a véspera.
 
 **O que o rollback restaura:** a lista de variáveis gravada com o modelo, que a inferência diária passa a usar. Algoritmos e hiperparâmetros vêm do código; para voltar esses também, é preciso reverter o commit. Se uma variável gravada não existir mais no código, o mercado volta ao método atual e o motivo aparece em `skipped_markets`.
 

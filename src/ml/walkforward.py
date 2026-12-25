@@ -110,6 +110,7 @@ def _probability(params_for: Callable[[pd.DataFrame], dict], mean_val, mean_test
         },
         "accuracy": float(np.mean((p_cal > 0.5) == y_test)),
         "reliability": cal.reliability(p_cal, y_test),
+        "base_rate": base_rate,
         "p_test": p_cal,
         "y_test": y_test,
         "line_test": line_test.to_numpy(),
@@ -203,6 +204,7 @@ def run_market(
             out[f"pred_{name}"] = p
         out["selected"] = selected
         out["pred_selected"] = preds_test[selected]
+        out["p_constante"] = probability["metodo_atual"]["base_rate"]
         for name, item in probability.items():
             out[f"p_{'selected' if name == selected else name}"] = item["p_test"]
         collected.append(out)

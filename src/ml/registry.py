@@ -4,7 +4,9 @@ Política avaliada por mercado: a cada retreino, treinar todos os algoritmos e u
 validação ("seleção por validação"). É essa política, ponta a ponta, que o walk-forward testa. O
 ensemble é medido e reportado, mas não promovido: seus pesos são ajustados na própria validação.
 
-Um candidato só vai para produção se, no teste fora da amostra, passar em todos os critérios abaixo.
+Um candidato só vai para produção se, no teste fora da amostra, passar em todos os critérios abaixo. Quem
+decide é o log loss das chances, pareado linha a linha contra a melhor referência (modelo em produção,
+método atual ou taxa constante), e ele precisa ganhar também nos jogos que nenhuma tentativa viu antes.
 """
 
 from __future__ import annotations
@@ -30,7 +32,12 @@ GATES = {
     "min_improvement": 0.01,  # MAE pelo menos 1% menor que o método atual
     "min_fold_win_share": 0.75,  # melhor em pelo menos 3 de cada 4 janelas
     "max_ece": 0.03,
+    # Janela reservada: jogos que nenhuma tentativa anterior viu. Sem eles, ninguém é promovido.
+    "min_reserved_rows": 1000,
+    "min_reserved_games": 50,
 }
+# Os experimentos de 25/12/2026, feitos fora do registro, viram todos os jogos até este dia.
+SEEN_UNTIL = "2026-12-25"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS experiments (
@@ -134,8 +141,49 @@ def shadow_report(settled: pd.DataFrame) -> list[dict]:
     return out
 
 
-def evaluate_market(report: dict, rows: pd.DataFrame, features: list[str]) -> dict:
-    """Aplica os critérios de promoção ao resultado de teste de um mercado."""
+def seen_until(path: str | Path) -> str:
+    """Último dia de jogos já usado por alguma tentativa registrada; a janela reservada começa depois dele."""
+    if not Path(path).exists():
+        return SEEN_UNTIL
+    with connect(path) as connection:
+        rows = connection.execute("SELECT data FROM experiments").fetchall()
+    return max([SEEN_UNTIL, *(json.loads(row["data"])["last_day"] for row in rows)])
+
+
+def _against_best(rows: pd.DataFrame, production: pd.DataFrame | None, seen: str) -> dict:
+    """Log loss do candidato contra a melhor referência nas mesmas linhas: em tudo e na janela reservada."""
+    over, games = rows["over"].to_numpy(float), rows["game_id"].to_numpy()
+    references = {"metodo_atual": rows["p_metodo_atual"], "constante": rows["p_constante"]}
+    if production is not None:
+        key = ["game_id", "player_id"]
+        same = rows[key].merge(production[[*key, "p_selected"]], on=key, how="left")
+        references["producao"] = same["p_selected"]  # linha sem par vira NaN e reprova
+    losses = {name: cal.log_loss(p.to_numpy(float), over) for name, p in references.items()}
+    # Produção sem par em alguma linha não pode sair da disputa: vira a referência e reprova.
+    best = min(losses, key=lambda name: -np.inf if np.isnan(losses[name]) else losses[name])
+    candidate, reference = rows["p_selected"].to_numpy(float), references[best].to_numpy(float)
+    fresh = pd.to_datetime(rows["game_date"]).gt(pd.Timestamp(seen)).to_numpy()
+    reserved: dict = {"after": seen, "rows": int(fresh.sum()), "games": int(len(np.unique(games[fresh])))}
+    if fresh.any():
+        reserved |= paired_log_loss(candidate[fresh], reference[fresh], over[fresh], games[fresh])
+    return {
+        "reference": best,
+        "reference_log_loss": losses,
+        **paired_log_loss(candidate, reference, over, games),
+        "reserved": reserved,
+    }
+
+
+def evaluate_market(
+    report: dict,
+    rows: pd.DataFrame,
+    features: list[str],
+    production: pd.DataFrame | None = None,
+    seen: str = SEEN_UNTIL,
+) -> dict:
+    """Aplica os critérios de promoção ao resultado de teste de um mercado.
+
+    `production`: previsões do modelo em produção nas mesmas janelas; `seen`: ver `seen_until`."""
     folds = report["folds"]
     y = rows["actual"].to_numpy()
     cand, cur = rows["pred_selected"].to_numpy(), rows["pred_metodo_atual"].to_numpy()
@@ -156,12 +204,18 @@ def evaluate_market(report: dict, rows: pd.DataFrame, features: list[str]) -> di
         "log_loss_current": cal.log_loss(rows["p_metodo_atual"].to_numpy(), over),
     }
     improvement = 1 - mae_cand / mae_cur
+    against_best = _against_best(rows, production, seen)
+    reserved = against_best["reserved"]
     checks = {
         "volume": len(rows) >= GATES["min_test_rows"],
         "janelas": len(folds) >= GATES["min_folds"],
         "melhora_minima": improvement >= GATES["min_improvement"],
         "consistencia": np.mean(wins) >= GATES["min_fold_win_share"] if wins else False,
         "intervalo_confianca": ci[1] < 0,
+        "log_loss": against_best["ci95"][1] < 0,
+        "janela_reservada": reserved["rows"] >= GATES["min_reserved_rows"]
+        and reserved["games"] >= GATES["min_reserved_games"]
+        and reserved["difference"] < 0,
         "calibracao_brier": probability["brier_candidate"]
         <= min(probability["brier_current"], probability["brier_constant"]),
         "calibracao_ece": probability["ece_candidate"] <= GATES["max_ece"],
@@ -176,6 +230,7 @@ def evaluate_market(report: dict, rows: pd.DataFrame, features: list[str]) -> di
         "fold_wins": int(sum(wins)),
         "mae_difference_ci95": ci,
         "probability": probability,
+        "against_best": against_best,
         "selected_by_fold": [f["selected"] for f in folds],
         "checks": {k: bool(v) for k, v in checks.items()},
         "approved": all(checks.values()),
@@ -218,8 +273,15 @@ def production_model(path: str | Path, market: str) -> dict | None:
     }
 
 
-def register_experiment(path: str | Path, payload: dict, predictions: pd.DataFrame) -> dict:
-    """Grava o experimento, um modelo candidato por mercado e a decisão de promoção de cada um."""
+def register_experiment(
+    path: str | Path, payload: dict, predictions: pd.DataFrame, production: pd.DataFrame | None = None
+) -> dict:
+    """Grava o experimento, um modelo candidato por mercado e a decisão de promoção de cada um.
+
+    `production`: previsões, nas mesmas janelas, dos modelos hoje em produção. Mercado com modelo em
+    produção e sem elas é reprovado: não dá para saber se o candidato é melhor que o que está no ar."""
+    seen = seen_until(path)
+    in_production = {r["market"] for r in payload["markets"] if production_model(path, r["market"])}
     created = _now()
     digest = hashlib.sha256(
         json.dumps([payload["data"], payload["features"], uuid.uuid4().hex]).encode()
@@ -227,6 +289,7 @@ def register_experiment(path: str | Path, payload: dict, predictions: pd.DataFra
     experiment_id = digest[:16]
     decisions = {}
     with connect(path) as connection, connection:
+        attempt = connection.execute("SELECT COUNT(*) FROM experiments").fetchone()[0] + 1
         connection.execute(
             "INSERT INTO experiments VALUES (?,?,?,?,?,?)",
             (
@@ -235,7 +298,12 @@ def register_experiment(path: str | Path, payload: dict, predictions: pd.DataFra
                 json.dumps(payload["data"]),
                 json.dumps(payload["features"]),
                 json.dumps(payload["folds"]),
-                json.dumps({"markets": [r["market"] for r in payload["markets"]]}),
+                json.dumps(
+                    {
+                        "markets": [r["market"] for r in payload["markets"]],
+                        "learners": payload.get("learners"),
+                    }
+                ),
             ),
         )
         for report in payload["markets"]:
@@ -243,7 +311,11 @@ def register_experiment(path: str | Path, payload: dict, predictions: pd.DataFra
             rows = predictions.loc[predictions["market"].eq(market)]
             if rows.empty or not report["folds"]:
                 continue
-            gates = evaluate_market(report, rows, payload["features"])
+            current = None
+            if market in in_production:
+                current = rows.head(0) if production is None else production
+                current = current.loc[current["market"].eq(market)]
+            gates = evaluate_market(report, rows, payload["features"], current, seen) | {"attempt": attempt}
             model_id = f"{market}-{experiment_id}"
             last = report["folds"][-1]
             connection.execute(
@@ -282,8 +354,9 @@ def register_experiment(path: str | Path, payload: dict, predictions: pd.DataFra
                 "approved": gates["approved"],
                 "improvement": round(gates["improvement"], 4),
                 "checks": gates["checks"],
+                "against_best": gates["against_best"],
             }
-    return {"id": experiment_id, "decisions": decisions}
+    return {"id": experiment_id, "attempt": attempt, "decisions": decisions}
 
 
 def _promote(connection: sqlite3.Connection, market: str, model_id: str, at: str, reason: str) -> None:
