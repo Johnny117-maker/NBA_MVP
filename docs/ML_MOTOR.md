@@ -7,10 +7,10 @@ O que já existia está auditado em [ML_AUDITORIA.md](ML_AUDITORIA.md). Este doc
 | Módulo | Função |
 |---|---|
 | `src/ml/tracking.py` | Memória de previsões (`predictions.sqlite`, ao lado do `bet_tracker.sqlite`). Toda previsão do board é gravada antes do jogo, com probabilidade, linha, odd, casa e versão do modelo. Triggers do SQLite bloqueiam UPDATE e DELETE. Resultados ficam numa tabela separada e são liquidados pela atualização diária. |
-| `src/ml/dataset.py` | Box scores de jogadores da ESPN (sportsdataverse), temporada regular e playoffs desde 2022-23, com ausências registradas. |
+| `src/ml/dataset.py` | Box scores de jogadores da ESPN (sportsdataverse), temporada regular e playoffs desde 2020-21, com ausências registradas. |
 | `src/ml/features.py` | Cerca de 100 variáveis calculadas **só com jogos anteriores** (somas acumuladas deslocadas): médias em 3/5/10/15 jogos, minutos, uso, descanso, back-to-back, mando, ritmo e defesa do adversário, e o método atual reproduzido com diferença zero. |
 | `src/ml/models.py` | Referências (média da temporada, últimos 10, minutos × taxa, método atual) e algoritmos (linear, ridge, Poisson, random forest, gradient boosting, XGBoost), além de um ensemble com pesos não negativos. |
-| `src/ml/calibration.py` | Distribuição (Poisson, binomial negativa ou normal), escolhida por log score; calibração (nenhuma, Platt ou isotônica); Brier, log loss, ECE e curva de confiabilidade. |
+| `src/ml/calibration.py` | Distribuição (Poisson, binomial negativa ou normal), escolhida por log score; calibração (nenhuma ou Platt; a isotônica saiu porque, ajustada na linha central, distorcia as outras: log loss de 0,549 para 0,676 em pontos, 5 abaixo da linha); Brier, log loss, ECE e curva de confiabilidade. |
 | `src/ml/walkforward.py` | Validação walk-forward por mercado. |
 | `src/ml/registry.py` | Registro append-only de experimentos e modelos, critérios de promoção e rollback. |
 | `src/ml/errors.py` | Prediction Error Intelligence. |
@@ -32,17 +32,17 @@ O script grava `data/ml/report.json`, `data/ml/test_predictions.parquet` e `data
 
 ## Validação: nada do futuro
 
-Para cada janela de teste (cerca de um mês):
+Para cada janela de teste (de dois a três meses; a da temporada atual vai até a véspera):
 
 1. **Treino**: todos os jogos anteriores à validação.
 2. **Validação**: as 8 000 linhas imediatamente anteriores ao teste. Nela se escolhe o algoritmo, a distribuição, a calibração e os pesos do ensemble.
-3. **Teste**: o mês seguinte, visto uma única vez. As métricas reportadas vêm só daqui.
+3. **Teste**: a janela seguinte. As métricas reportadas vêm só daqui.
 
 São 9 janelas: 2024-25 (4), 2025-26 (4) e 2026-27 (1). As variáveis de um jogo nunca usam o próprio jogo nem jogos posteriores; há um teste automático que altera o último jogo e confirma que nenhuma variável muda. A titularidade e os minutos ausentes do time só se conhecem perto do jogo, por isso ficam fora do conjunto de produção (`LATE_FEATURES`). O critério `sem_vazamento` reprova qualquer modelo que as use.
 
 **Faixa de pontos (10–90%):** usa uma dispersão que acompanha o tamanho da projeção (`fit_sized_negbin`). Com a dispersão única, a faixa de quem projeta acima de 25 pontos continha 98% dos resultados de 2026-27; com esta, 87% (o alvo é 80%, e a contagem inteira arredonda para cima). As **chances** de over/under continuam na dispersão única: em 4 771 linhas reais de pontos já liquidadas (04 a 23/12/2026), trocar também as chances levou o Brier de 0,2415 para 0,2437 (IC 95% da diferença: −0,0008 a +0,0054), sem ganho comprovado.
 
-**Linha sintética:** não há histórico de linhas das casas, então a probabilidade de over é medida contra `floor(referência) + 0,5`, onde a referência é o método atual. Isso mede a calibração, não a lucratividade. ROI histórico não é calculado, porque exigiria inventar linhas e preços.
+**Linha sintética:** não há histórico de linhas das casas, então a probabilidade de over é medida contra `floor(referência) + 0,5`, onde a referência é a média do jogador na temporada (até 40 jogos). Isso mede a calibração, não a lucratividade: nas linhas reais o modelo ainda perde do mercado (Brier 0,2518 contra 0,2478 em 2 283 linhas principais, 04 a 23/12/2026). ROI histórico não é calculado, porque exigiria inventar linhas e preços.
 
 ## Critérios de promoção (todos obrigatórios)
 
@@ -66,6 +66,7 @@ O que vai para produção é a **política** "treinar todos e usar o melhor na v
 `python scripts/ml_predict.py` (também chamado por `scripts/update_daily.py`) roda, para cada mercado **em produção no registro**, a mesma política validada: treina todos os algoritmos com o histórico até a véspera, escolhe pelas últimas 8 000 linhas, ajusta ali a distribuição e a calibração, e projeta os jogadores dos jogos do dia. O resultado vai para o estado do banco (`ml_projections:<dia>`): média, intervalo de 10 a 90% e P(over) calibrada para cada linha de meio ponto.
 
 - **Ids**: a ESPN e a NBA usam ids diferentes. A ligação é feita por nome normalizado (sem acento, caixa ou pontuação) mais time. O nome sozinho só vale quando é único; nomes ambíguos ficam sem ligação. Os não ligados aparecem em `unlinked`.
+- **Sem boletim oficial**: enquanto o time não tem boletim publicado para o jogo, o jogador usa um segundo ajuste, treinado sem as variáveis do boletim, e o card avisa. Servir o modelo completo sem elas errava 2,7% mais em pontos.
 - **Atualidade**: se o arquivo da ESPN ainda não tem o último jogo de um time que está no `nba.db`, os jogos desse time ficam no método atual (`skipped_games`).
 - **Fallback**: mercado sem modelo aprovado, linha inteira, linha fora da grade ou jogador não ligado → método atual.
 - **Transparência**: cada card de jogador mostra a origem ("Modelo aprendido" ou "Método atual") e a confiabilidade validada fora da amostra (melhora no MAE, volume, janelas vencidas, ECE). A memória de previsões grava a versão do modelo que fez cada previsão.
@@ -84,5 +85,6 @@ As explicações são hipóteses: correlação não é causa.
 
 ## Limitações conhecidas
 
-- Sem linhas históricas, não há ROI, yield ou CLV históricos. Esses números vêm só da memória de previsões, que começou agora, e do Bet Tracker.
-- Os dados de lesão são apenas a ausência registrada no box score, não o relatório oficial pré-jogo.
+- Sem linhas históricas, não há ROI, yield ou CLV históricos. Esses números vêm só da memória de previsões, que começou em 04/12/2026, e do Bet Tracker.
+- As mesmas 9 janelas já foram vistas em muitas comparações: servem para descartar ideias, não provam que o modelo escolhido repetirá o resultado. A prova são as linhas reais, contra o mercado.
+- O boletim oficial de lesões entra com a versão publicada até 17:00 ET ou 1 h antes do jogo; mudanças depois disso não chegam à projeção.

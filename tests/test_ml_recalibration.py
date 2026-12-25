@@ -61,6 +61,21 @@ def test_aplica_quando_o_modelo_erra_de_forma_sistematica():
     assert abs(recal.predict(np.array([0.8]))[0] - 0.5) < 0.15  # puxa para perto de 50%
 
 
+def test_linhas_do_mesmo_jogo_nao_contam_como_provas_independentes():
+    # Um jogador que estoura leva junto todas as linhas dele: 100 linhas por jogo com o mesmo resultado.
+    memoria = _memoria(100, 10, _confiante_demais)
+    rng = np.random.default_rng(3)
+    win = {game: rng.random() < 0.5 for game in memoria["game_key"].unique()}
+    memoria["outcome"] = [
+        "WIN" if win[g] == (s == "Over") else "LOSS"
+        for g, s in zip(memoria["game_key"], memoria["side"], strict=True)
+    ]
+    sample = inference.real_line_sample(memoria, "pts", DAY)
+    assert sample["game_key"].nunique() == 10
+    recal, info = inference.fit_recalibration(sample)
+    assert recal is None and not info["applied"]
+
+
 def test_poucas_datas_nao_aplica_mesmo_com_muitas_linhas():
     sample = inference.real_line_sample(_memoria(300, 4, _confiante_demais), "pts", DAY)
     recal, info = inference.fit_recalibration(sample)  # 1.200 linhas, mas só 4 dias de jogos

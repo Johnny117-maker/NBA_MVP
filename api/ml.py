@@ -140,15 +140,16 @@ ALERT_DAYS, ALERT_MIN = 21, 150
 
 def _alert(priced: pd.DataFrame) -> dict:
     """Alarme de piora: nos últimos 21 dias, o modelo erra mais que a casa além do que a sorte explica
-    (diferença pareada de Brier > 2 erros-padrão, com 150+ linhas cotadas). Só avisa: não bloqueia picks."""
+    (IC 95% da diferença pareada de Brier acima de zero, reamostrando jogos inteiros, com 150+ linhas
+    cotadas). Só avisa: não bloqueia picks."""
     dates = pd.to_datetime(priced["game_date"], errors="coerce")
     recent = priced.loc[dates >= dates.max() - pd.Timedelta(days=ALERT_DAYS)]
     y = recent["outcome"].eq("WIN").to_numpy(float)
     gap = (recent["probability"].to_numpy(float) - y) ** 2 - (1 / recent["odds"].to_numpy(float) - y) ** 2
     if len(gap) < ALERT_MIN:
         return {"alert": False, "alert_gap": None, "alert_n": int(len(gap))}
-    mean, se = float(gap.mean()), float(gap.std(ddof=1) / np.sqrt(len(gap)))
-    return {"alert": mean - 2 * se > 0, "alert_gap": mean, "alert_n": int(len(gap))}
+    low, _ = registry.cluster_bootstrap(gap, recent["game_key"].to_numpy())
+    return {"alert": low > 0, "alert_gap": float(gap.mean()), "alert_n": int(len(gap))}
 
 
 def _prospective() -> dict:

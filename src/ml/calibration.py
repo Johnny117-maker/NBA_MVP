@@ -1,4 +1,4 @@
-"""Distribuições de contagem, probabilidades de over/under e calibração (Platt, isotônica, ECE)."""
+"""Distribuições de contagem, probabilidades de over/under e calibração (Platt, ECE)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit
 from scipy.stats import nbinom, norm, poisson
-from sklearn.isotonic import IsotonicRegression
 
 DISTRIBUTIONS = ("poisson", "negbin", "normal")
 _SHAPES = np.array([1.0, 1.5, 2, 3, 4, 6, 8, 12, 16, 25, 40, 60, 100])
@@ -100,33 +99,33 @@ def platt_coefficients(x: np.ndarray, y: np.ndarray, iterations: int = 50) -> tu
 
 
 class Calibrator:
-    """Platt (logística sobre o logit) ou isotônica; `identity` não altera."""
+    """Platt (logística sobre o logit); `identity` não altera."""
 
     def __init__(self, method: str):
         self.method = method
-        self.model: tuple[float, float] | IsotonicRegression | None = None
+        self.model: tuple[float, float] | None = None
 
     def fit(self, p: np.ndarray, y: np.ndarray) -> Calibrator:
         if self.method == "platt":
             self.model = platt_coefficients(_logit(p), y)
-        elif self.method == "isotonic":
-            self.model = IsotonicRegression(out_of_bounds="clip", y_min=0.001, y_max=0.999).fit(p, y)
         return self
 
     def predict(self, p: np.ndarray) -> np.ndarray:
-        if isinstance(self.model, tuple):
-            intercept, slope = self.model
-            return expit(intercept + slope * _logit(p))
-        if isinstance(self.model, IsotonicRegression):
-            return self.model.predict(p)
-        return np.asarray(p)
+        if self.model is None:
+            return np.asarray(p)
+        intercept, slope = self.model
+        return expit(intercept + slope * _logit(p))
 
 
 def choose_calibrator(p: np.ndarray, y: np.ndarray) -> tuple[Calibrator, dict]:
-    """Nenhuma, Platt ou isotônica: ajusta na 1ª metade da validação, compara na 2ª, refaz em tudo."""
+    """Nenhuma ou Platt: ajusta na 1ª metade da validação, compara na 2ª, refaz em tudo.
+
+    A isotônica saiu em 25/12/2026: ajustada na linha central e aplicada às outras, levou o log loss de
+    pontos de 0,549 para 0,676 na linha 5 pontos abaixo, nas janelas em que era escolhida.
+    """
     half = len(p) // 2
     scores = {}
-    for method in ("identity", "platt", "isotonic"):
+    for method in ("identity", "platt"):
         fitted = Calibrator(method).fit(p[:half], y[:half])
         scores[method] = log_loss(fitted.predict(p[half:]), y[half:])
     best = min(scores, key=lambda m: scores[m])

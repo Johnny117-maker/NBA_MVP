@@ -84,6 +84,7 @@ def test_escolha_de_distribuicao_e_ece():
     over = rng.negative_binomial(2, 2 / (2 + mean))
     chosen = cal.choose_distribution(mean, over)
     assert chosen["kind"] == "negbin" and chosen["shape"] <= 3
+    assert set(cal.choose_calibrator(np.full(200, 0.5), np.tile([0.0, 1.0], 100))[1]) == {"identity", "platt"}
     p = rng.uniform(0.05, 0.95, 20000)
     y = (rng.uniform(size=p.size) < p).astype(float)
     assert cal.expected_calibration_error(p, y) < 0.02

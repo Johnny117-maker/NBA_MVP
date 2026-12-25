@@ -55,6 +55,13 @@ que retreinar todo dia):
 
 ## Limites conhecidos
 
+- **Os números acima não são os da produção de hoje.** Foram medidos com várias temporadas no
+  banco. O `nba.db` atual só tem 2026-27 (455 jogos em 25/12/2026): todos os times começam com Elo
+  1500 em outubro, sem herdar a força da temporada anterior. Refazer a medição com o banco
+  atual, ou importar as temporadas anteriores, antes de citar os 67,6% como acerto do site.
+- Por isso as indicações de jogo usam só a chance do mercado sem margem; o modelo de times aparece
+  como informação.
+
 - Não há histórico de lesões e escalações para validar. Um desfalque de estrela só entra
   na previsão depois que os resultados mudam o Elo.
 - O erro típico de uma margem prevista continua em cerca de 11 pontos. O modelo melhora a

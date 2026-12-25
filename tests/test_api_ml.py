@@ -109,12 +109,17 @@ def test_prospectivo_conta_uma_previsao_por_selecao(client, monkeypatch):
 def test_alarme_so_dispara_quando_o_modelo_perde_da_casa_alem_da_sorte():
     from api.ml import _alert
 
-    def rows(probability, n=200, days=0):
+    def rows(probability, n=200, game=None):
         dates = pd.date_range("2026-11-01", periods=n, freq="h").strftime("%Y-%m-%d")
         outcome = ["WIN", "LOSS"] * (n // 2)
-        return pd.DataFrame({"game_date": dates, "outcome": outcome, "probability": probability, "odds": 2.0})
+        data = {"game_date": dates, "outcome": outcome, "probability": probability, "odds": 2.0}
+        return pd.DataFrame(data | {"game_key": game or [f"g{i // 2}" for i in range(n)]})
 
     assert _alert(rows(0.9))["alert"]  # 90% numa moeda: muito pior que a casa (50%)
     assert not _alert(rows(0.5))["alert"]  # empata com a casa
+    # Quatro jogos, cada um todo certo ou todo errado: 200 linhas, mas só quatro sorteios.
+    same_game = rows(0.8, game=[f"g{i // 50}" for i in range(200)])
+    same_game["outcome"] = ["WIN"] * 50 + ["LOSS"] * 100 + ["WIN"] * 50
+    assert _alert(same_game)["alert_gap"] > 0 and not _alert(same_game)["alert"]
     few = _alert(rows(0.9, n=100))
     assert not few["alert"] and few["alert_gap"] is None  # amostra pequena: sem veredito

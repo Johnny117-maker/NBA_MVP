@@ -101,6 +101,41 @@ def test_projecao_do_dia_com_ids_da_nba(tmp_path, small_policy):
         assert np.all(np.diff(over) <= 1e-9) and 0 < over.min() and over.max() < 1
 
 
+def test_jogo_sem_boletim_usa_ajuste_sem_as_variaveis_do_boletim(tmp_path, small_policy, monkeypatch):
+    boxes = _boxes(games=60, seed=2)
+    day = (boxes["game_date"].max() + pd.Timedelta(days=2)).date()
+    args = (_nba_history(boxes), [_game(day.isoformat())], day, _approved(tmp_path), ["pts"])
+    real_build, fitted = inference.build_features, []
+
+    def build(frame, report):  # boletim de todos os jogos passados; no de hoje, só o AAA já mandou o seu
+        out, features = real_build(frame, report)
+        for name in inference.REPORT_FEATURES:
+            out[name] = np.random.default_rng(5).uniform(0, 40, len(out))
+            out.loc[out["game_id"].lt(0) & out["team"].eq("BBB"), name] = np.nan
+        return out, features
+
+    def fit(rows, future, columns, stat, learners=None):
+        fitted.append((set(future["team"]), bool(set(inference.REPORT_FEATURES) & set(columns)), learners))
+        return real_fit(rows, future, columns, stat, learners)
+
+    real_fit = inference._fit_policy
+    monkeypatch.setattr(inference, "build_features", build)
+    monkeypatch.setattr(inference, "_fit_policy", fit)
+    monkeypatch.setattr(
+        inference,
+        "production_model",
+        lambda path, market: (
+            (model := registry.production_model(path, market))
+            | {"features": [*dict.fromkeys([*model["features"], *inference.REPORT_FEATURES])]}
+        ),
+    )
+    report = inference.project_day(boxes, *args)
+    assert fitted == [({"AAA", "BBB"}, True, None), ({"BBB"}, False, ["ridge"])]
+    assert {i["team"]: i["injury_report"] for i in report["players"].values()} == {"AAA": True, "BBB": False}
+    blind = sum(i["team"] == "BBB" for i in report["players"].values())
+    assert report["markets"]["pts"]["without_injury_report"] == blind > 0
+
+
 def test_projecao_nao_usa_jogos_do_proprio_dia(tmp_path, small_policy):
     boxes = _boxes(games=60, seed=2)
     day = boxes["game_date"].max().date()  # o último jogo é "hoje": não pode entrar
@@ -166,6 +201,8 @@ def test_card_do_board_usa_o_modelo_e_mostra_a_confiabilidade():
     assert ml["over"] == 0.62 and ml["model"]["source"] == "ml"
     assert ml["model"]["version"] == "pts-abc+f00d"  # a memória sabe qual ajuste diário previu
     assert "3.1%" in ml["model"]["reliability"] and "52.000" in ml["model"]["reliability"]
+    state["players"]["7|pts"]["injury_report"] = False
+    assert service._ml_projection(state, 7, "pts", 20.5)["model"]["version"] == "pts-abc+f00d+sem-boletim"
     assert service._ml_projection(state, 7, "reb", 20.5) is None
     assert service._ml_projection(None, 7, "pts", 20.5) is None
 

@@ -357,6 +357,8 @@ def _player_card(
         if grading.GRADE_RANK[assessment.grade] < grading.GRADE_RANK[grading.NO_EDGE]:
             assessment.grade = grading.NO_EDGE
         assessment.reasons = [grading.UNDER_ABOVE_PROJECTION, *assessment.reasons]
+    if ml and not ml.get("injury_report", True):
+        assessment.risks.append("Projeção sem o boletim oficial de lesões deste jogo, ainda não publicado")
     # Chance de acerto: média do modelo com o mercado sem margem (cada um sozinho erra mais).
     hit_p = (p + _fair_or_typical(quote, odds, PROP_OVERROUND)) / 2 if odds else None
     label = PROP_MARKETS[market].label
@@ -435,7 +437,8 @@ def _ml_projection(
             "source": "ml",
             "label": "Modelo aprendido",
             # Versão gravada na memória de previsões: modelo aprovado + ajuste do dia (dados e código).
-            "version": f"{info['version']}+{info['fit']}" if info.get("fit") else info["version"],
+            "version": (f"{info['version']}+{info['fit']}" if info.get("fit") else info["version"])
+            + ("" if found["injury_report"] else "+sem-boletim"),
             "selected": info["selected"],
             "reliability": (
                 f"Validado fora da amostra: erro {test['improvement']:.1%} menor que o método atual em "

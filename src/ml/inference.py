@@ -26,9 +26,9 @@ from ..entity_ids import normalized_name
 from ..live_types import EASTERN, LiveGame
 from . import calibration as cal
 from . import tracking
-from .features import build_features, production_features
+from .features import REPORT_FEATURES, build_features, production_features
 from .models import LEARNERS, fit_predict
-from .registry import production_model
+from .registry import cluster_bootstrap, production_model
 from .walkforward import VALIDATION_ROWS
 
 GRID_PADDING = 12  # linhas de meio ponto até ~3× a média + 12
@@ -151,7 +151,7 @@ def real_line_sample(predictions: pd.DataFrame | None, market: str, day: date) -
     """Previsões liquidadas do motor nas linhas cotadas da casa, antes do dia projetado: uma por
     seleção (a última antes do início do jogo), com a P(over) do modelo e o que aconteceu."""
     if predictions is None or predictions.empty:
-        return pd.DataFrame(columns=["game_date", "p_over", "over"])
+        return pd.DataFrame(columns=["game_key", "game_date", "p_over", "over"])
     rows = predictions.loc[
         predictions["market"].eq(market)
         & predictions["model"].astype(str).str.startswith("ml-")
@@ -169,6 +169,7 @@ def real_line_sample(predictions: pd.DataFrame | None, market: str, day: date) -
     won = rows["outcome"].eq("WIN").to_numpy()
     return pd.DataFrame(
         {
+            "game_key": rows["game_key"].to_numpy(),
             "game_date": rows["game_date"].to_numpy(),
             "p_over": np.where(over_side, base, 1 - base),
             "over": np.where(over_side, won, ~won).astype(float),
@@ -179,7 +180,8 @@ def real_line_sample(predictions: pd.DataFrame | None, market: str, day: date) -
 def fit_recalibration(sample: pd.DataFrame) -> tuple[cal.Calibrator | None, dict]:
     """2º estágio: P(over) do modelo → resultado real nas linhas da casa. Só vale com `RECAL_MIN` pares em
     `RECAL_MIN_DATES` datas e se melhorar o Brier nas datas mais recentes (ajustando só nas anteriores) além
-    do que a sorte explica: ganho pareado > 2 erros-padrão, o mesmo critério do alarme do painel."""
+    do que a sorte explica: IC 95% do ganho pareado acima de zero, reamostrando jogos inteiros (linhas do
+    mesmo jogo acertam e erram juntas; contá-las como independentes encolhia o erro em até 1,8 vez)."""
     dates = sorted(sample["game_date"].unique())
     info: dict = {
         "n": len(sample),
@@ -204,17 +206,23 @@ def fit_recalibration(sample: pd.DataFrame) -> tuple[cal.Calibrator | None, dict
         "brier_after": after,
     }
     gain = (p[test] - y[test]) ** 2 - (calibrator.predict(p[test]) - y[test]) ** 2
-    se = float(gain.std(ddof=1) / np.sqrt(len(gain))) if len(gain) > 1 else np.inf
-    if calibrator.method == "identity" or gain.mean() <= 2 * se:
+    low, _ = cluster_bootstrap(gain, sample.loc[test, "game_key"].to_numpy())
+    if calibrator.method == "identity" or low <= 0:
         return None, info | {"reason": "Não melhorou o Brier nas datas mais recentes além da sorte"}
     return cal.Calibrator(calibrator.method).fit(p, y), info | {"applied": True}
 
 
-def _fit_policy(rows: pd.DataFrame, future: pd.DataFrame, columns: list[str], stat: str) -> dict:
+def _fit_policy(
+    rows: pd.DataFrame,
+    future: pd.DataFrame,
+    columns: list[str],
+    stat: str,
+    learners: Iterable[str] | None = None,
+) -> dict:
     """Seleção por validação, distribuição e calibração, como em `walkforward.run_market`."""
     val, train = rows.tail(VALIDATION_ROWS), rows.iloc[:-VALIDATION_ROWS]
     y_val = val[stat].to_numpy(float)
-    preds = {name: fit_predict(name, train, [val, future], columns, stat) for name in LEARNERS}
+    preds = {name: fit_predict(name, train, [val, future], columns, stat) for name in learners or LEARNERS}
     val_mae = {name: float(np.mean(np.abs(p[0] - y_val))) for name, p in preds.items()}
     selected = min(val_mae, key=lambda name: val_mae[name])
     mean_val, mean_future = preds[selected]
@@ -319,6 +327,16 @@ def project_day(
             continue
         policy = _fit_policy(rows, targets, columns, market)
         policy["recalibration"], recalibration = fit_recalibration(real_line_sample(predictions, market, day))
+        # Jogo ainda sem o boletim oficial: o modelo que conta com ele erra 2,7% mais em pontos do que o
+        # mesmo algoritmo treinado sem essas variáveis.
+        report_columns = [c for c in REPORT_FEATURES if c in columns]
+        blind = targets[report_columns].isna().any(axis=1).to_numpy()
+        fits = [(policy, ~blind, policy["mean"][~blind])]
+        if blind.any():
+            others = [c for c in columns if c not in report_columns]
+            without = _fit_policy(rows, targets.loc[blind], others, market, [policy["selected"]])
+            without["recalibration"] = policy["recalibration"]
+            fits.append((without, blind, without["mean"]))
         report["markets"][market] = {
             "model_id": model["id"],
             "version": model["version"],
@@ -327,6 +345,7 @@ def project_day(
             "distribution": policy["distribution"],
             "calibrator": policy["calibrator"],
             "recalibration": recalibration,
+            "without_injury_report": int(blind.sum()),
             "features": columns,
             "validation_mae": policy["validation_mae"],
             "train_period": policy["train_period"],
@@ -339,11 +358,16 @@ def project_day(
                 "ece": model["gates"]["probability"]["ece_candidate"],
             },
         }
-        for player_id, team, mean in zip(targets["player_id"], targets["team"], policy["mean"], strict=True):
-            if np.isfinite(mean):
-                # O time da projeção: jogador trocado ainda sem jogo pelo time novo foi projetado no antigo.
-                key = f"{links[int(player_id)]}|{market}"
-                report["players"][key] = _projection(policy, float(mean)) | {"team": team}
+        for fitted, mask, means in fits:
+            group = targets.loc[mask]
+            for player_id, team, mean in zip(group["player_id"], group["team"], means, strict=True):
+                if np.isfinite(mean):
+                    # Jogador trocado ainda sem jogo pelo time novo foi projetado no time antigo.
+                    key = f"{links[int(player_id)]}|{market}"
+                    report["players"][key] = _projection(fitted, float(mean)) | {
+                        "team": team,
+                        "injury_report": fitted is policy,
+                    }
     return report
 
 
@@ -368,6 +392,7 @@ def lookup(
         "over": over,
         "under": 1 - over,
         "base_over": base,  # antes da recalibração nas linhas reais
+        "injury_report": item.get("injury_report", True),
     }
 
 
