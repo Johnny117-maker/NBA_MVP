@@ -156,6 +156,9 @@ export function DataStatusBar({ status }: { status: DataStatus }) {
         ? `${status.prop_calibration.n.toLocaleString("pt-BR")} previsões, ${shortDate(status.prop_calibration.start)}–${shortDate(status.prop_calibration.end)}`
         : "sem calibração: amostra curta",
     },
+    ...(status.predictions_saved
+      ? []
+      : [{ ok: false, label: "Previsões não gravadas", detail: "banco ocupado; nova tentativa na próxima atualização" }]),
   ];
   return (
     <div className="flex flex-wrap gap-2 text-xs">

@@ -536,8 +536,11 @@ def _cv(prior: dict) -> float:
     return math.sqrt(1 / max(prior["mean"], 1e-6) + 1 / prior["shape"])
 
 
-def _record(tracker_path: str | Path, cards: list[dict], day: date, calibration: dict | None) -> None:
-    """Memória de previsões: todas as cotadas e todas as leituras, antes do filtro de exibição."""
+def _record(tracker_path: str | Path, cards: list[dict], day: date, calibration: dict | None) -> bool:
+    """Memória de previsões: todas as cotadas e todas as leituras, antes do filtro de exibição.
+
+    False = não gravou; o quadro avisa e a próxima montagem tenta de novo.
+    """
     from ..ml.tracking import predictions_path, record_predictions
 
     versions = {
@@ -553,6 +556,8 @@ def _record(tracker_path: str | Path, cards: list[dict], day: date, calibration:
         record_predictions(predictions_path(tracker_path), cards, day.isoformat(), versions)
     except sqlite3.Error:
         logger.warning("Falha ao gravar a memória de previsões", exc_info=True)
+        return False
+    return True
 
 
 def build_board(
@@ -735,7 +740,7 @@ def build_board(
     # Leituras sem odd: as de maior confiança estatística e maior afastamento da linha de referência.
     conf_rank = {"Alta": 0, "Média": 1, "Baixa": 2}
     readings.sort(key=lambda c: (conf_rank[c["confidence"]], -abs(c["probability"] - 0.5)))
-    _record(tracker_path, cards + readings, day, calibration)
+    predictions_saved = _record(tracker_path, cards + readings, day, calibration)
     readings = [
         c
         for c in readings
@@ -761,6 +766,7 @@ def build_board(
             "history_last_game": history["game_date"].max().date().isoformat() if not history.empty else None,
             "history_rows": int(len(history)),
             "prop_calibration": calibration,
+            "predictions_saved": predictions_saved,
             "min_reading_probability": MIN_READING_PROBABILITY,
         },
     }

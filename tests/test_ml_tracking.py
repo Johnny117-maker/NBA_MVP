@@ -71,6 +71,14 @@ def test_mudanca_de_odd_gera_registro_novo_e_preserva_o_antigo(tmp_path):
     assert set(frame["model_version"]) == {"v1", "v2"}
 
 
+def test_leitura_em_andamento_nao_impede_a_gravacao(tmp_path):
+    path = tmp_path / "predictions.sqlite"
+    tracking.record_predictions(path, [_card(), _card(odds=1.7)], "2026-12-01", VERSIONS)
+    with tracking.connect(path) as reader:
+        reader.execute("SELECT * FROM predictions").fetchone()  # leitura aberta no meio da tabela
+        assert tracking.record_predictions(path, [_card(odds=1.8)], "2026-12-01", VERSIONS) == 1
+
+
 def test_liquidacao_win_loss_void_e_erro(tmp_path):
     path = tmp_path / "predictions.sqlite"
     cards = [

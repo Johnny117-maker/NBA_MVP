@@ -154,6 +154,7 @@ export interface DataStatus {
   history_last_game: string | null;
   history_rows: number;
   prop_calibration: { intercept: number; slope: number; n: number; start: string; end: string } | null;
+  predictions_saved: boolean;
   min_reading_probability: number;
 }
 

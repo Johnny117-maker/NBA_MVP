@@ -21,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 
 from ..betting.tracker import index_by_day, resolve
+from ..deploy_mode import read_only_active
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS predictions (
@@ -132,6 +133,9 @@ def connect(path: str | Path) -> closing[sqlite3.Connection]:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=15)
     connection.row_factory = sqlite3.Row
+    if not read_only_active():
+        # Sem WAL, quem lê o arquivo (dezenas de MB) impede a gravação: em 25/12/2026 uma se perdeu assim.
+        connection.execute("PRAGMA journal_mode=WAL")
     connection.executescript(SCHEMA)
     return closing(connection)
 
@@ -231,7 +235,7 @@ def settle_predictions(
         ).fetchall()
         if not pending:
             return 0
-        added = 0
+        results = []
         players, teams = index_by_day(player_history, "player_id"), index_by_day(team_games, "team")
         for row in pending:
             bet = dict(row)
@@ -242,12 +246,12 @@ def settle_predictions(
             projection = bet["projection"]
             abs_error = abs(actual - projection) if actual is not None and projection is not None else None
             pct_error = abs_error / abs(actual) if abs_error is not None and actual else None
-            # OR IGNORE: dois pedidos simultâneos não falham nem gravam o resultado duas vezes.
-            added += connection.execute(
-                "INSERT OR IGNORE INTO prediction_results VALUES (?,?,?,?,?,?,?)",
-                (bet["id"], actual, bet["line"], _OUTCOME[status], abs_error, pct_error, _now()),
-            ).rowcount
-    return added
+            results.append((bet["id"], actual, bet["line"], _OUTCOME[status], abs_error, pct_error, _now()))
+        # Grava tudo de uma vez no fim: conferir milhares de previsões não segura o banco para as novas.
+        # OR IGNORE: dois pedidos simultâneos não falham nem gravam o resultado duas vezes.
+        before = connection.total_changes
+        connection.executemany("INSERT OR IGNORE INTO prediction_results VALUES (?,?,?,?,?,?,?)", results)
+        return connection.total_changes - before
 
 
 def load_predictions(path: str | Path) -> pd.DataFrame:

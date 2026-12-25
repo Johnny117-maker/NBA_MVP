@@ -155,6 +155,19 @@ def test_indicacoes_do_dia_pela_chance_de_acerto(client, monkeypatch):
     assert [c["id"] for c in overview["top_opportunities"]] == [c["id"] for c in picks][:3]
 
 
+def test_quadro_avisa_quando_a_previsao_nao_foi_gravada(client, monkeypatch):
+    import sqlite3
+
+    assert client.get("/api/board").json()["data_status"]["predictions_saved"] is True
+
+    def ocupado(*_args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr("src.ml.tracking.record_predictions", ocupado)
+    main._board_cache.clear()
+    assert client.get("/api/board").json()["data_status"]["predictions_saved"] is False
+
+
 def test_jogos_e_analise_do_confronto(client):
     games = client.get("/api/games").json()
     assert len(games) == 1 and games[0]["open_for_bets"]
