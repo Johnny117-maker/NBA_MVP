@@ -145,9 +145,9 @@ def log_loss(p: np.ndarray, y: np.ndarray) -> float:
     return float(np.mean(row_log_loss(p, y)))
 
 
-def blend(p: np.ndarray | float, market: np.ndarray | float, weight: float) -> np.ndarray | float:
+def blend(p: np.ndarray | float, market: np.ndarray | float, weight: float) -> np.ndarray:
     """Mistura no logit: `weight` do modelo, o resto do mercado sem margem."""
-    return expit(weight * _logit(p) + (1 - weight) * _logit(market))
+    return expit(weight * _logit(np.asarray(p)) + (1 - weight) * _logit(np.asarray(market)))
 
 
 def fit_blend_weight(p: np.ndarray, market: np.ndarray, y: np.ndarray) -> float:
