@@ -88,7 +88,7 @@ function GameTooltip({ active, payload, line }: { active?: boolean; payload?: { 
     <div className="min-w-44 rounded-lg border border-border bg-popover p-2.5 text-xs shadow-lg">
       <p className="mb-1.5 flex justify-between gap-3 font-medium">
         <span>
-          {shortDate(g.date)} {g.is_home == null ? "vs" : g.is_home ? "vs" : "@"} {g.opponent}
+          {g.date.split("-").reverse().join("/")} {g.is_home == null ? "vs" : g.is_home ? "vs" : "@"} {g.opponent}
         </span>
         {side && (
           <span className={side === "Over" ? "text-positive" : side === "Under" ? "text-negative" : "text-muted-foreground"}>{side}</span>

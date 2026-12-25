@@ -20,7 +20,7 @@ interface PlayerDetail {
   market_label: string;
   markets: Record<string, string>;
   profile: Profile;
-  /** Jogos da temporada que passam pelos filtros (todos, sem filtro). */
+  /** Jogos que passam pelos filtros (sem filtro, todos os da temporada atual). */
   games: RecentGame[];
   filter_options: FilterOptions;
   projection: {
@@ -153,7 +153,7 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
       <div className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="text-sm font-semibold">Hit rate contra a linha {num(rateLine)}</h3>
-          <p className="text-xs text-muted-foreground">Frequência observada nos jogos da temporada, não probabilidade. Clique numa janela para filtrar o gráfico.</p>
+          <p className="text-xs text-muted-foreground">Frequência observada nos jogos passados, não probabilidade. Clique numa janela para filtrar o gráfico.</p>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-5" role="radiogroup" aria-label="Janela de jogos">
           {data.hit_rates.map((r) => {
@@ -170,7 +170,7 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
                 )}
               >
                 <span className="flex items-baseline justify-between text-xs text-muted-foreground">
-                  {r.window} <span>{r.games} j</span>
+                  {r.window === "Temporada" && filters.seasons ? "Todos" : r.window} <span>{r.games} j</span>
                 </span>
                 <span className={cn("tabular block text-lg font-semibold", share == null ? "" : share >= 0.5 ? "text-positive" : "text-negative")}>
                   {pct(share, 0)} <span className="text-xs font-normal text-muted-foreground">Over</span>
@@ -197,7 +197,7 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
         {shown.length ? (
           <HistoryVsLine games={shown} line={rateLine} height={240} mean={selected?.mean} median={selected?.median} />
         ) : (
-          <EmptyState title="Nenhum jogo da temporada atende a esse recorte" />
+          <EmptyState title="Nenhum jogo atende a esse recorte" />
         )}
       </div>
 

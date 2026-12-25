@@ -30,7 +30,7 @@ from src.betting.grading import GRADE_RANK, GRADES, MAX_TOP_PICKS, one_side_per_
 from src.betting.markets import (
     PROP_MARKETS,
     filter_games,
-    game_context,
+    games_by_season,
     hit_rates,
     player_market_prior,
     player_profile,
@@ -273,6 +273,7 @@ def player(
     rest: Literal["b2b", "1", "2+"] | None = None,
     min_minutes: float = Query(0, ge=0, le=60),
     without: Annotated[list[int] | None, Query()] = None,
+    seasons: int = Query(1, ge=1, le=service.MAX_PAST_SEASONS + 1),
 ) -> dict:
     """Os filtros recortam só o histórico (`games` e `hit_rates`); a projeção não muda com eles."""
     if market not in PROP_MARKETS:
@@ -337,9 +338,16 @@ def player(
             }
         projection |= {"minutes": prior["minutes"], "line": reference, "line_source": source}
     reference_line = projection["line"] if projection else line
-    per_game, teammates = game_context(rows, context["history"])
-    season_games = [g | extra for g, extra in zip(profile["recent"], per_game, strict=True)]
-    games = filter_games(season_games, venue, versus, rest, min_minutes, without or ())
+    history = context["history"]
+    season = rows["season"].iloc[-1]
+    past_years = service.past_season_years(db_path(), season)
+    span = history.loc[history["season"].eq(season)]
+    if seasons > 1 and past_years:
+        past = service.past_history(db_path(), history)
+        wanted = [f"{y - 1}-{y % 100:02d}" for y in past_years if y > int(season[:4]) + 1 - seasons]
+        span = pd.concat([past.loc[past["season"].isin(wanted)], span], ignore_index=True)
+    all_games, teammates = games_by_season(span.loc[span["player_id"].eq(player_id)], span, market)
+    games = filter_games(all_games, venue, versus, rest, min_minutes, without or ())
     values = [g["value"] for g in games]
     return clean(
         {
@@ -352,7 +360,8 @@ def player(
             "profile": profile,
             "games": games,
             "filter_options": {
-                "opponents": sorted({g["opponent"] for g in season_games}),
+                "opponents": sorted({g["opponent"] for g in all_games}),
+                "past_seasons": len(past_years),
                 "teammates": teammates,
             },
             "projection": projection,

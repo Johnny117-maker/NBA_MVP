@@ -9,14 +9,17 @@ export interface GameFilterState {
   rest: string;
   minMinutes: string;
   without: number[];
+  seasons: string;
 }
 
 export interface FilterOptions {
   opponents: string[];
+  /** Temporadas anteriores disponíveis neste computador. */
+  past_seasons: number;
   teammates: { player_id: number; player_name: string; missed: number; minutes: number }[];
 }
 
-export const NO_FILTERS: GameFilterState = { venue: "", versus: "", rest: "", minMinutes: "", without: [] };
+export const NO_FILTERS: GameFilterState = { venue: "", versus: "", rest: "", minMinutes: "", without: [], seasons: "" };
 
 const SMALL_SAMPLE = 10;
 
@@ -28,6 +31,7 @@ export function filterQuery(f: GameFilterState): string {
   if (f.rest) params.set("rest", f.rest);
   if (f.minMinutes) params.set("min_minutes", f.minMinutes);
   for (const id of f.without) params.append("without", String(id));
+  if (f.seasons) params.set("seasons", f.seasons);
   const text = params.toString();
   return text && `&${text}`;
 }
@@ -56,6 +60,16 @@ export function GameFilters({
     <fieldset className="space-y-3 rounded-lg border border-border p-3">
       <legend className="px-1 text-sm font-semibold">Recortar jogos</legend>
       <div className="flex flex-wrap gap-2">
+        {options.past_seasons > 0 && (
+          <select aria-label="Temporadas" value={value.seasons} onChange={(e) => set({ seasons: e.target.value })} className={select}>
+            <option value="">Temporada atual</option>
+            {Array.from({ length: options.past_seasons }, (_, i) => i + 2).map((n) => (
+              <option key={n} value={n}>
+                Últimas {n} temporadas
+              </option>
+            ))}
+          </select>
+        )}
         <select aria-label="Mando" value={value.venue} onChange={(e) => set({ venue: e.target.value })} className={select}>
           <option value="">Casa e fora</option>
           <option value="home">Em casa</option>
@@ -115,9 +129,9 @@ export function GameFilters({
       {active && (
         <p className="text-xs text-muted-foreground" role="status">
           {games} {games === 1 ? "jogo" : "jogos"} no recorte
-          {filteredMean != null && seasonMean != null && ` · média ${signed(filteredMean - seasonMean)} em relação à temporada`}
+          {filteredMean != null && seasonMean != null && ` · média ${signed(filteredMean - seasonMean)} em relação à temporada atual`}
           {games > 0 && games < SMALL_SAMPLE && " · amostra pequena, leia com cautela"}
-          . A projeção acima não muda com o recorte.
+          {value.seasons && " · temporadas anteriores incluem playoffs"}. A projeção acima não muda com o recorte.
         </p>
       )}
     </fieldset>

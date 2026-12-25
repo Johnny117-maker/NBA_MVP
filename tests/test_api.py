@@ -191,6 +191,53 @@ def test_filtros_recortam_historico_sem_mudar_a_projecao(client):
     assert client.get("/api/players/1", params={"rest": "x"}).status_code == 422
 
 
+def test_temporadas_anteriores_entram_so_no_historico(client, tmp_path):
+    base = client.get("/api/players/1", params={"market": "pra", "seasons": 3}).json()
+    assert (
+        base["filter_options"]["past_seasons"] == 0 and len(base["games"]) == 20
+    )  # sem arquivos: só a atual
+
+    def box(year, day, pid, name, team, opponent, pts):
+        return {
+            "game_id": year * 100 + day, "season": year, "season_type": 2, "athlete_id": pid,
+            "athlete_display_name": name, "athlete_position_abbreviation": "G", "team_abbreviation": team,
+            "opponent_team_abbreviation": opponent, "home_away": "home", "starter": True,
+            "game_date": f"{year - 1}-11-{day:02d}", "minutes": 30.0, "did_not_play": False, "reason": "",
+            "team_score": 100, "opponent_team_score": 90, "points": pts, "rebounds": 5, "assists": 4,
+            "steals": 1, "blocks": 0, "turnovers": 2, "three_point_field_goals_made": 1,
+            "three_point_field_goals_attempted": 3, "field_goals_made": 8, "field_goals_attempted": 16,
+            "free_throws_made": 3, "free_throws_attempted": 4, "offensive_rebounds": 1,
+            "defensive_rebounds": 4, "fouls": 2, "plus_minus": 0,
+        }  # fmt: skip
+
+    folder = main.db_path().parent / "history" / "espn_nba_player_boxscores"
+    folder.mkdir(parents=True)
+    rows = {
+        2026: [
+            box(2026, 1, 901, "Jogador 1", "BOS", "MIN", 30),
+            box(2026, 1, 902, "Jogador 2", "BOS", "MIN", 12),
+            box(2026, 5, 901, "Jogador 1", "BOS", "LAL", 20),
+        ],
+        2027: [
+            box(2027, 1, 901, "Jogador 1", "BOS", "NYK", 9),
+            box(2027, 1, 902, "Jogador 2", "BOS", "NYK", 9),
+        ],
+    }
+    for year, items in rows.items():
+        pd.DataFrame(items).to_parquet(folder / f"player_box_{year}.parquet")
+    service._CACHE.clear()
+
+    both = client.get("/api/players/1", params={"market": "pra", "seasons": 2}).json()
+    assert [g["value"] for g in both["games"][:2]] == [39.0, 29.0] and len(both["games"]) == 22
+    assert both["projection"] == base["projection"] and both["profile"] == base["profile"]
+    versus = client.get("/api/players/1", params={"market": "pra", "seasons": 2, "versus": "MIN"}).json()
+    assert [g["date"] for g in versus["games"]] == ["2025-11-01"]
+    without = client.get("/api/players/1", params={"market": "pra", "seasons": 2, "without": 2}).json()
+    assert [g["date"] for g in without["games"]] == ["2025-11-05"]
+    assert len(client.get("/api/players/1", params={"market": "pra"}).json()["games"]) == 20
+    assert client.get("/api/players/1", params={"seasons": 4}).status_code == 422
+
+
 def test_bet_tracker_pela_api(client):
     card = next(c for c in client.get("/api/board").json()["cards"] if c["side"] == "Over")
     created = client.post("/api/bets", json={"card_id": card["id"], "kind": "apostado", "stake": 10})

@@ -200,7 +200,7 @@ def test_contrato_de_jogadores_e_times(client):  # noqa: F811
         _has(row, RECENT_GAME_DETAIL, "RecentGame (detalhe)")
     for row in detail["games"]:
         _has(row, RECENT_GAME_DETAIL | {"rest_days", "absent"}, "PlayerDetail.games")
-    _has(detail["filter_options"], {"opponents", "teammates"}, "PlayerDetail.filter_options")
+    _has(detail["filter_options"], {"opponents", "teammates", "past_seasons"}, "PlayerDetail.filter_options")
     for row in detail["filter_options"]["teammates"]:
         _has(row, TEAMMATE, "PlayerDetail.filter_options.teammates")
     for row in client.get("/api/players/1", params={"market": "pts"}).json()["quotes"]:

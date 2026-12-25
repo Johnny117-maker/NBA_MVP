@@ -28,6 +28,7 @@ from . import grading
 from .backtest import calibrate_over, fit_calibration, probability_backtest
 from .markets import (
     PROP_MARKETS,
+    add_market_columns,
     load_market_history,
     player_market_prior,
     player_profile,
@@ -79,6 +80,52 @@ def load_context(db_path: str | Path) -> dict:
         _CACHE.clear()
         _CACHE[key] = context
     return context
+
+
+MAX_PAST_SEASONS = 2
+
+
+def past_season_years(db_path: str | Path, season: str) -> list[int]:
+    """Anos finais das temporadas anteriores já baixadas (2026 = 2025-26), da mais antiga à mais nova."""
+    from ..history_sources import history_root
+    from ..ml.dataset import TAG
+
+    end = int(season[:4]) + 1
+    folder = history_root(db_path) / TAG
+    years = range(end - MAX_PAST_SEASONS, end)
+    return [y for y in years if (folder / f"player_box_{y}.parquet").exists()]
+
+
+def past_history(db_path: str | Path, history: pd.DataFrame) -> pd.DataFrame:
+    """Temporadas anteriores (regular e playoffs) dos arquivos da ESPN, no formato e com os IDs do banco.
+
+    Só lê os arquivos; o banco e as projeções não mudam. Fica fora quem não atuou na temporada atual.
+    """
+    from ..ml.dataset import load_player_boxes
+    from ..ml.inference import link_players
+
+    path = Path(db_path)
+    key = ("past", str(path), _db_version(path))
+    cached = _CACHE.get(key)
+    if cached is not None:
+        return cached["history"]
+    season = history["season"].max()
+    years = past_season_years(path, season)
+    past = pd.DataFrame()
+    if years:
+        end = int(season[:4]) + 1
+        boxes = load_player_boxes(path, years[0])
+        boxes = boxes.loc[boxes["played"]]
+        # O vínculo ESPN → NBA usa o time atual dos dois lados; o ID da ESPN vale para todas as temporadas.
+        latest = boxes.loc[boxes["season"].eq(end)].sort_values("game_date").groupby("player_id").tail(1)
+        current = history.loc[history["season"].eq(season)]
+        links = link_players(latest, current, date(2200, 1, 1))
+        past = boxes.loc[boxes["season"].isin(years) & boxes["player_id"].isin(links)].copy()
+        past["player_id"] = past["player_id"].map(links)
+        past["season"] = past["season"].map(lambda y: f"{y - 1}-{y % 100:02d}")
+        past = add_market_columns(past.rename(columns={"home": "is_home"}))
+    _CACHE[key] = {"history": past}
+    return past
 
 
 def _player_aliases(path: Path) -> dict[int, int]:

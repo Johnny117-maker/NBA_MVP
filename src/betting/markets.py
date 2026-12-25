@@ -252,6 +252,29 @@ def game_context(player_history: pd.DataFrame, history: pd.DataFrame) -> tuple[l
     return games_context, sorted(teammates, key=lambda t: -t["minutes"])
 
 
+def games_by_season(
+    player_history: pd.DataFrame, history: pd.DataFrame, market: str
+) -> tuple[list[dict], list[dict]]:
+    """Jogos do jogador com contexto, uma temporada por vez, e desfalques somados do elenco atual."""
+    games: list[dict] = []
+    found: dict[int, dict] = {}
+    for season, rows in player_history.groupby("season"):
+        season_history = history.loc[history["season"].eq(season)]
+        context, teammates = game_context(rows, season_history)
+        recent = player_profile(rows, market, games=None, shooting=True)["recent"]
+        games += [g | extra for g, extra in zip(recent, context, strict=True)]
+        for mate in teammates:  # temporadas em ordem: ficam o nome e os minutos da mais recente
+            missed = found.get(mate["player_id"], {}).get("missed", 0)
+            found[mate["player_id"]] = mate | {"missed": mate["missed"] + missed}
+    if not games:
+        return [], []
+    latest = history.loc[history["season"].eq(history["season"].max())].sort_values("game_date")
+    team = player_history.sort_values("game_date")["team"].iloc[-1]
+    squad = latest.groupby("player_id")["team"].last().eq(team)
+    teammates = [m for pid, m in found.items() if squad.get(pid, False)]
+    return games, sorted(teammates, key=lambda m: -m["minutes"])
+
+
 def filter_games(
     games: Sequence[dict],
     venue: str | None = None,
