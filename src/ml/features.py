@@ -30,6 +30,10 @@ LATE_FEATURES = frozenset({"starter", "team_missing_minutes"})
 # Do boletim oficial, antes do corte: entram em produção (validado em walk-forward pareado, 2026-12-13:
 # MAE menor nos 4 mercados e o viés de +0,84 pt com >20 min de desfalques caiu para +0,03).
 REPORT_FEATURES = ("team_new_out_minutes", "team_out_minutes_report", "own_questionable", "own_probable")
+# O que os desfalcados do boletim vinham produzindo (média de 10 jogos). Só no ajuste em sombra: baixou o log
+# loss em 8 de 9 janelas de pontos, mas ainda não há prova nas linhas reais (`registry.shadow_report`).
+ABSENT_STATS = ("pts", "reb", "ast", "usage", "guard_minutes", "big_minutes")
+SHADOW_FEATURES = tuple(f"{kind}_{s}" for s in ABSENT_STATS for kind in ("absent", "new_absent"))
 
 
 def production_features(features: list[str]) -> list[str]:
@@ -135,12 +139,13 @@ def report_features(boxes: pd.DataFrame, report: pd.DataFrame | None) -> pd.Data
     - team_out_minutes_report: minutos recentes (média dos últimos 10 jogos antes da data) dos colegas
       Out/Doubtful na versão do corte;
     - team_new_out_minutes: o mesmo, só dos que jogaram o jogo anterior do time (desfalque novo);
-    - own_questionable (Questionable/Doubtful) e own_probable: status do próprio jogador.
+    - own_questionable (Questionable/Doubtful) e own_probable: status do próprio jogador;
+    - `SHADOW_FEATURES`: o que esses desfalcados produziam, no lugar dos minutos.
     NaN quando o time não tem versão antes do corte ou ela diz "NOT YET SUBMITTED". Nome do boletim
     ("Sobrenome, Nome") liga por nome normalizado + time; só o nome, quando único na temporada.
     """
     out = boxes.loc[boxes["played"], ["game_id", "player_id"]].drop_duplicates().copy()
-    for name in REPORT_FEATURES:
+    for name in (*REPORT_FEATURES, *SHADOW_FEATURES):
         out[name] = np.nan
     if report is None or report.empty:
         return out
@@ -202,31 +207,39 @@ def report_features(boxes: pd.DataFrame, report: pd.DataFrame | None) -> pd.Data
     rows = rows.drop_duplicates(["game_id", "team", "player_id"], keep="last")
 
     # Minutos recentes: média dos últimos 10 jogos disputados em datas anteriores à do jogo.
-    played = boxes.loc[boxes["played"] & boxes["minutes"].notna(), ["player_id", "game_date", "minutes"]]
-    played = played.astype({"game_date": "datetime64[ns]"}).sort_values(["player_id", "game_date"])
-    played["m10"] = (
-        played.groupby("player_id")["minutes"]
-        .rolling(10, min_periods=1)
-        .mean()
-        .reset_index(level=0, drop=True)
+    guard = boxes["position"].fillna("").str.upper().str.contains("G")
+    produced = boxes[["player_id", "game_date", "minutes", "pts", "reb", "ast"]].assign(
+        usage=boxes["fga"] + 0.44 * boxes["fta"] + boxes["tov"],
+        guard_minutes=boxes["minutes"].where(guard, 0.0),
+        big_minutes=boxes["minutes"].where(~guard, 0.0),
     )
+    played = produced.loc[boxes["played"] & boxes["minutes"].notna()]
+    played = played.astype({"game_date": "datetime64[ns]"}).sort_values(["player_id", "game_date"])
+    recent = ["minutes", *ABSENT_STATS]
+    played[recent] = (
+        played.groupby("player_id")[recent].rolling(10, min_periods=1).mean().reset_index(level=0, drop=True)
+    )
+    played = played.rename(columns={"minutes": "m10"})
     played = played.drop_duplicates(["player_id", "game_date"], keep="last")
     rows = pd.merge_asof(
         rows.sort_values("game_date"),
-        played[["player_id", "game_date", "m10"]].sort_values("game_date"),
+        played.sort_values("game_date"),
         on="game_date",
         by="player_id",
         allow_exact_matches=False,
-    ).fillna({"m10": 0.0})
+    ).fillna(dict.fromkeys(("m10", *ABSENT_STATS), 0.0))
     previous = boxes.loc[boxes["played"], ["game_id", "team", "player_id"]].drop_duplicates()
     previous = previous.rename(columns={"game_id": "prev_game"}).astype({"prev_game": float})
     rows = rows.astype({"prev_game": float}).merge(
         previous.assign(prev_played=True), on=["prev_game", "team", "player_id"], how="left"
     )
     absent = rows["status"].isin(["Out", "Doubtful"])
-    rows["out_min"] = rows["m10"].where(absent, 0.0)
-    rows["new_out_min"] = rows["m10"].where(absent & rows["prev_played"].eq(True), 0.0)
-    team = rows.groupby(["game_id", "team"])[["out_min", "new_out_min"]].sum()
+    newly = absent & rows["prev_played"].eq(True)
+    rows["out_min"], rows["new_out_min"] = rows["m10"].where(absent, 0.0), rows["m10"].where(newly, 0.0)
+    for stat in ABSENT_STATS:
+        rows[f"absent_{stat}"] = rows[stat].where(absent, 0.0)
+        rows[f"new_absent_{stat}"] = rows[stat].where(newly, 0.0)
+    team = rows.groupby(["game_id", "team"])[["out_min", "new_out_min", *SHADOW_FEATURES]].sum()
     team = known[["game_id", "team"]].merge(team, on=["game_id", "team"], how="left").fillna(0.0)
     team = team.rename(columns={"out_min": "team_out_minutes_report", "new_out_min": "team_new_out_minutes"})
     own = rows.assign(
@@ -240,7 +253,8 @@ def report_features(boxes: pd.DataFrame, report: pd.DataFrame | None) -> pd.Data
     has_report = result["team_new_out_minutes"].notna()
     for name in ("own_questionable", "own_probable"):
         result[name] = result[name].fillna(0.0).where(has_report)  # fora do boletim = sem status
-    return result[["game_id", "player_id", *REPORT_FEATURES]].drop_duplicates(["game_id", "player_id"])
+    columns = ["game_id", "player_id", *REPORT_FEATURES, *SHADOW_FEATURES]
+    return result[columns].drop_duplicates(["game_id", "player_id"])
 
 
 def current_method(frame: pd.DataFrame, stat: str) -> pd.DataFrame:

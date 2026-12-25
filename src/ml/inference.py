@@ -12,6 +12,7 @@ método atual, e a contagem aparece no relatório.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import threading
 from collections.abc import Iterable
@@ -26,7 +27,7 @@ from ..entity_ids import normalized_name
 from ..live_types import EASTERN, LiveGame
 from . import calibration as cal
 from . import tracking
-from .features import REPORT_FEATURES, build_features, production_features
+from .features import REPORT_FEATURES, SHADOW_FEATURES, build_features, production_features
 from .models import LEARNERS, fit_predict
 from .registry import cluster_bootstrap, production_model
 from .walkforward import VALIDATION_ROWS
@@ -34,6 +35,12 @@ from .walkforward import VALIDATION_ROWS
 GRID_PADDING = 12  # linhas de meio ponto até ~3× a média + 12
 # 2º estágio, nas linhas reais da casa: mínimo de pares liquidados e fração final das datas de teste.
 RECAL_MIN, RECAL_HOLDOUT, RECAL_MIN_DATES = 300, 0.3, 5
+SHADOW_LINE_GAP = {
+    "pts": 5,
+    "pra": 5,
+    "reb": 2,
+    "ast": 2,
+}  # sombra: calibra também nestas distâncias da linha
 _started: set[tuple[str, str]] = set()
 _started_lock = threading.Lock()
 
@@ -151,7 +158,7 @@ def real_line_sample(predictions: pd.DataFrame | None, market: str, day: date) -
     """Previsões liquidadas do motor nas linhas cotadas da casa, antes do dia projetado: uma por
     seleção (a última antes do início do jogo), com a P(over) do modelo e o que aconteceu."""
     if predictions is None or predictions.empty:
-        return pd.DataFrame(columns=["game_key", "game_date", "p_over", "over"])
+        return pd.DataFrame(columns=["game_key", "game_date", "p_over", "fair_over", "over"])
     rows = predictions.loc[
         predictions["market"].eq(market)
         & predictions["model"].astype(str).str.startswith("ml-")
@@ -167,11 +174,15 @@ def real_line_sample(predictions: pd.DataFrame | None, market: str, day: date) -
     base = pd.to_numeric(rows["raw_probability"]).fillna(rows["probability"]).to_numpy(float)
     over_side = rows["side"].eq("Over").to_numpy()
     won = rows["outcome"].eq("WIN").to_numpy()
+    fair = pd.to_numeric(rows["features"].map(lambda f: json.loads(f).get("fair_probability"))).to_numpy(
+        float
+    )
     return pd.DataFrame(
         {
             "game_key": rows["game_key"].to_numpy(),
             "game_date": rows["game_date"].to_numpy(),
             "p_over": np.where(over_side, base, 1 - base),
+            "fair_over": np.where(over_side, fair, 1 - fair),
             "over": np.where(over_side, won, ~won).astype(float),
         }
     ).sort_values("game_date", kind="stable")
@@ -212,14 +223,25 @@ def fit_recalibration(sample: pd.DataFrame) -> tuple[cal.Calibrator | None, dict
     return cal.Calibrator(calibrator.method).fit(p, y), info | {"applied": True}
 
 
+def fit_market_weight(sample: pd.DataFrame) -> float | None:
+    """Em sombra: peso do modelo na mistura com o mercado sem margem, ajustado nas linhas reais liquidadas."""
+    sample = sample.dropna(subset=["fair_over"])
+    if len(sample) < RECAL_MIN or sample["game_date"].nunique() < RECAL_MIN_DATES:
+        return None
+    return cal.fit_blend_weight(*(sample[c].to_numpy(float) for c in ("p_over", "fair_over", "over")))
+
+
 def _fit_policy(
     rows: pd.DataFrame,
     future: pd.DataFrame,
     columns: list[str],
     stat: str,
     learners: Iterable[str] | None = None,
+    shadow: bool = False,
 ) -> dict:
-    """Seleção por validação, distribuição e calibração, como em `walkforward.run_market`."""
+    """Seleção por validação, distribuição e calibração, como em `walkforward.run_market`.
+
+    `shadow`: chances com a dispersão por projeção (pontos) e calibração em três linhas por jogador."""
     val, train = rows.tail(VALIDATION_ROWS), rows.iloc[:-VALIDATION_ROWS]
     y_val = val[stat].to_numpy(float)
     preds = {name: fit_predict(name, train, [val, future], columns, stat) for name in learners or LEARNERS}
@@ -227,20 +249,24 @@ def _fit_policy(
     selected = min(val_mae, key=lambda name: val_mae[name])
     mean_val, mean_future = preds[selected]
     dist = cal.choose_distribution(mean_val, y_val)
-    line_val = np.floor(val[f"ref_{stat}"].to_numpy()) + 0.5
-    calibrator, _ = cal.choose_calibrator(
-        cal.over_probability(dist, mean_val, line_val), (y_val > line_val).astype(float)
-    )
     # Só a faixa de pontos: com uma dispersão única, a de quem projeta 25+ cobria 98% dos jogos em vez de 80%.
     # As chances seguem com `dist`: trocá-la também nelas não melhorou o Brier nas linhas reais das casas.
     spread = cal.fit_sized_negbin(mean_val, y_val) if stat == "pts" else dist
+    chance, gap = (spread, SHADOW_LINE_GAP.get(stat, 1)) if shadow else (dist, 0)
+    center = np.floor(val[f"ref_{stat}"].to_numpy()) + 0.5
+    # Linhas do mesmo jogador lado a lado: a escolha do calibrador divide a validação ao meio no tempo.
+    lines_val = np.stack([np.maximum(center + o, 0.5) for o in sorted({-gap, 0, gap})], axis=1)
+    p_val = [cal.over_probability(chance, mean_val, line) for line in lines_val.T]
+    calibrator, _ = cal.choose_calibrator(
+        np.stack(p_val, axis=1).ravel(), (y_val[:, None] > lines_val).ravel().astype(float)
+    )
     return {
         "selected": selected,
         "validation_mae": val_mae[selected],
         "distribution": {k: v for k, v in dist.items() if k != "scores"},
         "calibrator": calibrator.method,
         "mean": mean_future,
-        "over": lambda mean, lines: calibrator.predict(cal.over_probability(dist, mean, lines)),
+        "over": lambda mean, lines: calibrator.predict(cal.over_probability(chance, mean, lines)),
         "range_over": lambda mean, lines: cal.over_probability(spread, mean, lines),
         "train_period": [
             train["game_date"].min().date().isoformat(),
@@ -326,7 +352,8 @@ def project_day(
             )
             continue
         policy = _fit_policy(rows, targets, columns, market)
-        policy["recalibration"], recalibration = fit_recalibration(real_line_sample(predictions, market, day))
+        sample = real_line_sample(predictions, market, day)
+        policy["recalibration"], recalibration = fit_recalibration(sample)
         # Jogo ainda sem o boletim oficial: o modelo que conta com ele erra 2,7% mais em pontos do que o
         # mesmo algoritmo treinado sem essas variáveis.
         report_columns = [c for c in REPORT_FEATURES if c in columns]
@@ -337,6 +364,13 @@ def project_day(
             without = _fit_policy(rows, targets.loc[blind], others, market, [policy["selected"]])
             without["recalibration"] = policy["recalibration"]
             fits.append((without, blind, without["mean"]))
+        # Em sombra: gravada ao lado da chance servida, para comparar nas linhas reais. Nenhum palpite a usa.
+        shadow_mean, shadow = pd.Series(dtype=float), None
+        known = targets.loc[targets[list(SHADOW_FEATURES)].notna().all(axis=1)]
+        if not known.empty:
+            wider = [*columns, *SHADOW_FEATURES]
+            shadow = _fit_policy(rows, known, wider, market, [policy["selected"]], shadow=True)
+            shadow_mean = pd.Series(shadow["mean"], index=known["player_id"].to_numpy())
         report["markets"][market] = {
             "model_id": model["id"],
             "version": model["version"],
@@ -346,6 +380,7 @@ def project_day(
             "calibrator": policy["calibrator"],
             "recalibration": recalibration,
             "without_injury_report": int(blind.sum()),
+            "market_weight": fit_market_weight(sample),
             "features": columns,
             "validation_mae": policy["validation_mae"],
             "train_period": policy["train_period"],
@@ -368,6 +403,11 @@ def project_day(
                         "team": team,
                         "injury_report": fitted is policy,
                     }
+                    if shadow and np.isfinite(other := shadow_mean.get(player_id, np.nan)):
+                        item = report["players"][key]
+                        lines = np.arange(len(item["over"])) + 0.5
+                        over = np.clip(shadow["over"](np.full(len(lines), other), lines), 0.001, 0.999)
+                        item["shadow_over"] = [round(float(p), 4) for p in over]
     return report
 
 
@@ -393,6 +433,7 @@ def lookup(
         "under": 1 - over,
         "base_over": base,  # antes da recalibração nas linhas reais
         "injury_report": item.get("injury_report", True),
+        "shadow_over": item["shadow_over"][int(line)] if "shadow_over" in item else None,
     }
 
 

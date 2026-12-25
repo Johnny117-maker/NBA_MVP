@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 import numpy as np
@@ -148,6 +149,31 @@ def test_criterios_de_promocao():
     assert not leak["checks"]["sem_vazamento"]
     report, rows = _gate_rows(gain=0.10, folds=2)
     assert not registry.evaluate_market(report, rows, ["pts_mean10"])["checks"]["janelas"]
+
+
+def test_relatorio_da_sombra_exige_jogos_e_intervalo():
+    def liquidadas(games, served, shadow, n=1200):
+        rng = np.random.default_rng(1)
+        over = rng.random(n) < 0.7  # a chance verdadeira é 70%
+        chances = {"hit_probability": 0.5, "shadow_probability": shadow, "shadow_hit_probability": None}
+        return pd.DataFrame(
+            {
+                "market": "pts",
+                "game_key": [f"g{i % games}" for i in range(n)],
+                "outcome": np.where(over, "WIN", "LOSS"),
+                "odds": 1.9,
+                "probability": served,
+                "features": json.dumps(chances),
+            }
+        )
+
+    (better,) = registry.shadow_report(liquidadas(100, served=0.5, shadow=0.7))
+    assert better["idea"] == "motor" and better["games"] == 100
+    assert better["verdict"] == "melhor" and better["ci95"][1] < 0
+    assert registry.shadow_report(liquidadas(100, served=0.7, shadow=0.5))[0]["verdict"] == "pior"
+    assert registry.shadow_report(liquidadas(20, served=0.5, shadow=0.7))[0]["verdict"] == "sem_prova"
+    antigas = liquidadas(100, 0.5, 0.7).assign(features="{}")  # gravadas antes da sombra
+    assert registry.shadow_report(antigas) == [] == registry.shadow_report(antigas.head(0))
 
 
 def _payload(report):

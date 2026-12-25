@@ -343,6 +343,40 @@ export function MlCenter() {
         )}
         {data.prospective.note && <p className="text-xs text-muted-foreground">{data.prospective.note} CLV e lucro acumulado ficam no Bet Tracker.</p>}
       </Section>
+
+      <Section title="Em teste, sem mudar os palpites">
+        {data.prospective.shadow.length === 0 ? (
+          <EmptyState title="Nenhuma linha real liquidada com a chance alternativa ainda">
+            O motor grava duas chances alternativas ao lado da usada nos palpites. A comparação aparece depois dos primeiros resultados.
+          </EmptyState>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-border bg-card">
+            <table className="tabular w-full text-sm">
+              <thead>
+                <tr className="border-b border-border text-xs text-muted-foreground">
+                  {["Ideia", "Mercado", "Linhas", "Jogos", "Log loss em uso / em teste", "Diferença (IC 95%)", "Resultado"].map((h, i) => (
+                    <th key={h} className={cn("px-3 py-2 font-medium", i > 1 ? "text-right" : "text-left")}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {data.prospective.shadow.map((s) => (
+                  <tr key={`${s.idea}-${s.market}`} className="border-b border-border/60 last:border-0">
+                    <td className="px-3 py-2">{s.idea === "motor" ? "Motor alternativo" : "Mistura com o mercado, peso ajustado"}</td>
+                    <td className="px-3 py-2">{MARKET_LABEL[s.market] ?? s.market}</td>
+                    <td className="px-3 py-2 text-right">{s.n}</td>
+                    <td className="px-3 py-2 text-right">{s.games}</td>
+                    <td className="px-3 py-2 text-right">{num(s.log_loss_served, 4)} / {num(s.log_loss_shadow, 4)}</td>
+                    <td className="px-3 py-2 text-right">{num(s.difference, 4)} ({num(s.ci95[0], 4)} a {num(s.ci95[1], 4)})</td>
+                    <td className="px-3 py-2 text-right">{s.verdict === "melhor" ? "Melhor" : s.verdict === "pior" ? "Pior" : "Sem prova ainda"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="text-xs text-muted-foreground">Menor é melhor. Uma ideia só passa a valer nos palpites se o intervalo inteiro ficar abaixo de zero, com pelo menos 50 jogos.</p>
+      </Section>
     </>
   );
 }

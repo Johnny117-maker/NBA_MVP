@@ -4,6 +4,7 @@ from datetime import date
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from src.ml import inference
 from tests.test_ml import _boxes
@@ -38,6 +39,7 @@ def _memoria(n_por_dia: int, dias: int, verdade, seed: int = 0, mercado: str = "
                     "created_at": f"{game_date}T15:00:00+00:00",
                     "probability": p if side == "Over" else 1 - p,
                     "raw_probability": np.nan,
+                    "features": "{}",
                 }
             )
     return pd.DataFrame(rows)
@@ -124,12 +126,28 @@ def test_ultima_foto_por_linha_e_under_vira_over():
             "tipoff": ["2026-12-19T23:00Z"] * 2,
             "created_at": ["2026-12-19T10:00:00+00:00", "2026-12-19T15:00:00+00:00"],
             "probability": [0.6, 0.7],
+            "features": ['{"fair_probability": 0.6}', '{"fair_probability": 0.55}'],
             "raw_probability": [None, 0.65],  # recalibrada servida 0,7; a de 1º estágio era 0,65
         }
     )
     sample = inference.real_line_sample(memoria, "pts", DAY)
     assert len(sample) == 1
+    assert sample["fair_over"].iloc[0] == pytest.approx(0.45)  # do lado cotado (Under) para o Over
     assert sample["p_over"].iloc[0] == 0.35 and sample["over"].iloc[0] == 0.0  # Under ganhou: não houve over
+
+
+def test_peso_da_mistura_vai_para_quem_acerta_mais():
+    def amostra(certo, dias=6):
+        rng = np.random.default_rng(4)
+        p, fair = rng.uniform(0.2, 0.8, 1200), rng.uniform(0.2, 0.8, 1200)
+        over = (rng.random(1200) < (p if certo == "modelo" else fair)).astype(float)
+        dia = np.arange(1200) % dias
+        return pd.DataFrame({"game_date": dia, "game_key": dia, "p_over": p, "fair_over": fair, "over": over})
+
+    assert inference.fit_market_weight(amostra("modelo")) > 0.8
+    assert inference.fit_market_weight(amostra("mercado")) < 0.2
+    assert inference.fit_market_weight(amostra("modelo", dias=4)) is None  # poucas datas
+    assert inference.fit_market_weight(amostra("modelo").assign(fair_over=np.nan)) is None  # sem o mercado
 
 
 def test_projecao_do_dia_aplica_e_muda_a_versao(tmp_path, small_policy):  # noqa: F811

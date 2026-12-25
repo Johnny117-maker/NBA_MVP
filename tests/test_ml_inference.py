@@ -136,6 +136,39 @@ def test_jogo_sem_boletim_usa_ajuste_sem_as_variaveis_do_boletim(tmp_path, small
     assert report["markets"]["pts"]["without_injury_report"] == blind > 0
 
 
+def test_sombra_e_gravada_sem_mudar_a_chance_servida(tmp_path, small_policy, monkeypatch):
+    boxes = _boxes(games=60, seed=2)
+    day = (boxes["game_date"].max() + pd.Timedelta(days=2)).date()
+    args = (_nba_history(boxes), [_game(day.isoformat())], day, _approved(tmp_path), ["pts"])
+    plain = inference.project_day(boxes, *args)
+    assert all("shadow_over" not in item for item in plain["players"].values())  # sem boletim, sem sombra
+    real_build = inference.build_features
+
+    def build(frame, report):
+        out, features = real_build(frame, report)
+        for k, name in enumerate(inference.SHADOW_FEATURES):
+            out[name] = np.random.default_rng(k).uniform(0, 40, len(out))
+        assert not set(inference.SHADOW_FEATURES) & set(features)  # fora do treino de produção
+        return out, features
+
+    monkeypatch.setattr(inference, "build_features", build)
+    shadowed = inference.project_day(boxes, *args)
+    assert shadowed["players"].keys() == plain["players"].keys()
+    for key, item in shadowed["players"].items():
+        over = item.pop("shadow_over")
+        assert len(over) == len(item["over"]) and np.all(np.diff(over) <= 1e-9) and over != item["over"]
+        assert item == plain["players"][key]
+
+
+def test_card_grava_a_sombra_do_lado_apostado():
+    ml = {"shadow_over": 0.7, "market_weight": 0.0}
+    under = service._shadow(ml, "Under", 0.4, 0.45)
+    assert under["shadow_probability"] == pytest.approx(0.3)
+    assert under["shadow_hit_probability"] == pytest.approx(0.45)  # peso zero: só o mercado
+    assert set(service._shadow(None, "Over", 0.6, 0.5).values()) == {None}
+    assert service._shadow(ml, "Over", 0.6, None)["shadow_hit_probability"] is None  # sem o preço sem margem
+
+
 def test_projecao_nao_usa_jogos_do_proprio_dia(tmp_path, small_policy):
     boxes = _boxes(games=60, seed=2)
     day = boxes["game_date"].max().date()  # o último jogo é "hoje": não pode entrar

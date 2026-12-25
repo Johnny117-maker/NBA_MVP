@@ -156,7 +156,7 @@ def _prospective() -> dict:
     """Desempenho real das previsões registradas antes dos jogos (memória de previsões)."""
     frame = tracking.load_predictions(tracking.predictions_path())
     if frame.empty:
-        return {"recorded": 0, "settled": 0, "markets": []}
+        return {"recorded": 0, "settled": 0, "markets": [], "shadow": []}
     latest = tracking.latest_selections(frame)
     settled = latest.loc[latest["status"].eq("liquidada")]
     engine = np.where(settled["model"].astype(str).str.startswith("ml-"), "ml", "metodo_atual")
@@ -196,6 +196,7 @@ def _prospective() -> dict:
         "first_day": frame["game_date"].min(),
         "last_day": frame["game_date"].max(),
         "markets": markets,
+        "shadow": registry.shadow_report(settled),
         "note": "ROI de 1 unidade por previsão cotada. Com poucas centenas de resultados, "
         "é dominado pela sorte. Modelo aprendido e método atual cobrem seleções diferentes (o método "
         "atual fica com linhas inteiras, jogadores sem ligação e mercados sem modelo aprovado): "

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.optimize import minimize, minimize_scalar
 from scipy.special import expit
 from scipy.stats import nbinom, norm, poisson
 
@@ -136,9 +136,24 @@ def brier(p: np.ndarray, y: np.ndarray) -> float:
     return float(np.mean((p - y) ** 2))
 
 
-def log_loss(p: np.ndarray, y: np.ndarray) -> float:
+def row_log_loss(p: np.ndarray, y: np.ndarray) -> np.ndarray:
     p = np.clip(p, 1e-6, 1 - 1e-6)
-    return float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))
+    return -(y * np.log(p) + (1 - y) * np.log(1 - p))
+
+
+def log_loss(p: np.ndarray, y: np.ndarray) -> float:
+    return float(np.mean(row_log_loss(p, y)))
+
+
+def blend(p: np.ndarray | float, market: np.ndarray | float, weight: float) -> np.ndarray | float:
+    """Mistura no logit: `weight` do modelo, o resto do mercado sem margem."""
+    return expit(weight * _logit(p) + (1 - weight) * _logit(market))
+
+
+def fit_blend_weight(p: np.ndarray, market: np.ndarray, y: np.ndarray) -> float:
+    """Peso do modelo, entre 0 e 1, de menor log loss."""
+    found = minimize_scalar(lambda w: log_loss(blend(p, market, w), y), bounds=(0, 1), method="bounded")
+    return float(found.x)
 
 
 def reliability(p: np.ndarray, y: np.ndarray, bins: int = 10) -> list[dict]:

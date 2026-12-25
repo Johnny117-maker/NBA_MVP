@@ -84,6 +84,56 @@ def cluster_bootstrap(diff: np.ndarray, clusters: np.ndarray) -> list[float]:
     return [float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5))]
 
 
+def paired_log_loss(
+    candidate: np.ndarray, reference: np.ndarray, outcome: np.ndarray, games: np.ndarray
+) -> dict:
+    """Log loss do candidato menos o da referência linha a linha, com IC 95% por jogo (negativo: melhor)."""
+    diff = cal.row_log_loss(candidate, outcome) - cal.row_log_loss(reference, outcome)
+    return {"difference": float(diff.mean()), "ci95": cluster_bootstrap(diff, games)}
+
+
+# O que roda em sombra: (chance servida, chance alternativa), ambas gravadas em cada previsão.
+SHADOWS = {
+    "motor": ("probability", "shadow_probability"),
+    "mistura_mercado": ("hit_probability", "shadow_hit_probability"),
+}
+SHADOW_MIN_GAMES = 50  # com menos jogos o intervalo por jogo é estreito demais para confiar
+
+
+def shadow_report(settled: pd.DataFrame) -> list[dict]:
+    """Chances em sombra × servidas nas linhas reais liquidadas (uma por seleção), por mercado e ideia."""
+    rows = settled.loc[settled["odds"].gt(1) & settled["outcome"].isin(["WIN", "LOSS"])]
+    stored = pd.DataFrame([json.loads(f) for f in rows["features"]], index=rows.index)
+    rows = rows[["market", "game_key", "outcome", "probability"]].join(
+        stored.reindex(columns=["hit_probability", "shadow_probability", "shadow_hit_probability"])
+    )
+    out = []
+    for name, (served, shadow) in SHADOWS.items():
+        for market, data in rows.dropna(subset=[served, shadow]).groupby("market"):
+            y, games = data["outcome"].eq("WIN").to_numpy(float), data["game_key"].to_numpy()
+            p, q = data[served].to_numpy(float), data[shadow].to_numpy(float)
+            result = paired_log_loss(q, p, y, games)
+            low, high = result["ci95"]
+            enough = data["game_key"].nunique() >= SHADOW_MIN_GAMES
+            out.append(
+                {
+                    "idea": name,
+                    "market": market,
+                    "n": int(len(data)),
+                    "games": int(data["game_key"].nunique()),
+                    "log_loss_served": cal.log_loss(p, y),
+                    "log_loss_shadow": cal.log_loss(q, y),
+                    **result,
+                    "verdict": "sem_prova"
+                    if not enough or low <= 0 <= high
+                    else "melhor"
+                    if high < 0
+                    else "pior",
+                }
+            )
+    return out
+
+
 def evaluate_market(report: dict, rows: pd.DataFrame, features: list[str]) -> dict:
     """Aplica os critérios de promoção ao resultado de teste de um mercado."""
     folds = report["folds"]

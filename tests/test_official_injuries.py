@@ -199,9 +199,12 @@ def test_projecao_usa_o_boletim_do_dia_e_modelo_antigo_segue(tmp_path, small_pol
     registry.register_experiment(path, _payload(gate | {"features": ["pts_mean10", *REPORT_FEATURES]}), rows)
     seen = []
     real = inference._fit_policy
-    monkeypatch.setattr(
-        inference, "_fit_policy", lambda r, f, cols, m: seen.append(f[cols]) or real(r, f, cols, m)
-    )
+
+    def spy(rows, future, columns, *args, **kwargs):
+        seen.append(future[columns])
+        return real(rows, future, columns, *args, **kwargs)
+
+    monkeypatch.setattr(inference, "_fit_policy", spy)
     new = inference.project_day(boxes, history, [game], day, path, ["pts"], None, report)
     assert new["players"] and new["markets"]["pts"]["features"][-4:] == list(REPORT_FEATURES)
     future = seen[0]

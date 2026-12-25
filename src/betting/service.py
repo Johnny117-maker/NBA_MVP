@@ -362,6 +362,7 @@ def _player_card(
     # Chance de acerto: média do modelo com o mercado sem margem (cada um sozinho erra mais).
     hit_p = (p + _fair_or_typical(quote, odds, PROP_OVERROUND)) / 2 if odds else None
     label = PROP_MARKETS[market].label
+    base = (ml["base_over"] if side == "Over" else 1 - ml["base_over"]) if ml else raw
     return {
         "id": f"{game.key}|player|{player['player_id']}|{market}|{side}|{line}",
         "type": "priced" if quote else "reading",
@@ -390,13 +391,14 @@ def _player_card(
         "difference": mean - line,
         "probability": p,
         # Motor: a P antes da recalibração nas linhas reais (entrada do ajuste do dia seguinte).
-        "raw_probability": (ml["base_over"] if side == "Over" else 1 - ml["base_over"]) if ml else raw,
+        "raw_probability": base,
         "calibrated": bool(ml) or calibration is not None,
         "push_probability": probs["push"],
         "implied_probability": implied_probability(odds) if odds else None,
         "edge": edge_value,
         "expected_value": ev,
         "hit_probability": hit_p,
+        **_shadow(ml, side, base, (quote or {}).get("fair_probability")),
         "top_pick_eligible": hit_p is not None and not grading.prop_excluded(ctx, side, mean, line, p),
         "top_pick": False,
         "grade": assessment.grade,
@@ -409,6 +411,17 @@ def _player_card(
         "profile": profile,
         "line_movement": movement,
         "model": ml["model"] if ml else CURRENT_METHOD,
+    }
+
+
+def _shadow(ml: dict | None, side: str, base: float, fair: float | None) -> dict:
+    """Chances alternativas do motor, só para medir (`ml.registry.shadow_report`); nenhum palpite as usa."""
+    from ..ml.calibration import blend
+
+    over, weight = (ml or {}).get("shadow_over"), (ml or {}).get("market_weight")
+    return {
+        "shadow_probability": None if over is None else over if side == "Over" else 1 - over,
+        "shadow_hit_probability": float(blend(base, fair, weight)) if fair and weight is not None else None,
     }
 
 
@@ -433,6 +446,7 @@ def _ml_projection(
         return None
     test = info["test"]
     return found | {
+        "market_weight": info.get("market_weight"),
         "model": {
             "source": "ml",
             "label": "Modelo aprendido",
@@ -445,7 +459,7 @@ def _ml_projection(
                 f"{test['test_rows']:,} previsões ({test['fold_wins']}/{test['folds']} janelas); "
                 f"ECE {test['ece']:.3f}."
             ).replace(",", "."),
-        }
+        },
     }
 
 

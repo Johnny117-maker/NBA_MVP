@@ -129,8 +129,22 @@ export interface Performance {
     first_day?: string;
     last_day?: string;
     markets: ProspectiveMarket[];
+    shadow: ShadowRow[];
     note?: string;
   };
+}
+
+/** Chance alternativa gravada ao lado da servida: só mede, nenhum palpite a usa. */
+export interface ShadowRow {
+  idea: "motor" | "mistura_mercado";
+  market: string;
+  n: number;
+  games: number;
+  log_loss_served: number;
+  log_loss_shadow: number;
+  difference: number;
+  ci95: [number, number];
+  verdict: "melhor" | "pior" | "sem_prova";
 }
 
 export interface Insight {

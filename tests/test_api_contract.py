@@ -112,7 +112,10 @@ MODEL_SCORE = {
     "n", "brier", "brier_reference", "log_loss", "over_rate", "mean_probability", "calibration",
 }  # fmt: skip
 # web/src/lib/ml.ts — ProspectiveMarket e Performance.prospective (first_day, last_day, note opcionais)
-PROSPECTIVE = {"recorded", "settled", "markets"}
+PROSPECTIVE = {"recorded", "settled", "markets", "shadow"}
+SHADOW_ROW = {
+    "idea", "market", "n", "games", "log_loss_served", "log_loss_shadow", "difference", "ci95", "verdict",
+}  # fmt: skip
 PROSPECTIVE_MARKET = {
     "market", "settled", "decided", "mae", "hit_rate", "mean_probability", "brier", "priced", "roi_flat",
     "source", "brier_priced", "brier_book", "alert", "alert_gap", "alert_n",
