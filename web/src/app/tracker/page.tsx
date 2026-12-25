@@ -16,12 +16,12 @@ interface Metrics {
   by_odds_band: ({ band: string } & Group)[];
   by_player: ({ player: string } & Group)[];
   cumulative: { kind: string; n: number; date: string; profit: number }[];
-  clv: { bets: number; average: number } | null;
+  clv: { bets: number; average: number; no_vig: { bets: number; average: number; median_minutes: number } | null } | null;
 }
 interface Bet {
   id: number; game_date: string; matchup: string; kind: string; market: string; side: string; line: number | null;
   selection: string; odds: number | null; bookmaker: string | null; probability: number; expected_value: number | null;
-  stake: number; status: string; result_value: number | null; profit: number | null; closing_odds: number | null;
+  stake: number; status: string; result_value: number | null; profit: number | null; closing_odds: number | null; closing_minutes: number | null;
 }
 
 const KINDS = [
@@ -107,7 +107,11 @@ export default function TrackerPage() {
             <StatTile label="ROI / Yield" value={signedPct(g.roi)} detail="lucro ÷ total apostado" tone={g.roi == null ? "muted" : g.roi >= 0 ? "positive" : "negative"} />
             <StatTile label="Taxa de acerto" value={pct(g.win_rate)} detail={`${g.wins}/${g.settled} liquidadas`} />
             <StatTile label="EV médio na entrada" value={signedPct(g.avg_expected_value)} detail={`odd média ${num(g.avg_odds, 2)}`} />
-            <StatTile label="CLV" value={m.clv ? signedPct(m.clv.average) : "—"} detail={m.clv ? `${m.clv.bets} com odd de fechamento` : "informe a odd de fechamento"} />
+            {m.clv?.no_vig ? (
+              <StatTile label="CLV sem margem" value={signedPct(m.clv.no_vig.average)} tone={m.clv.no_vig.average >= 0 ? "positive" : "negative"} detail={`${m.clv.no_vig.bets} apostas; última odd ${num(m.clv.no_vig.median_minutes / 60, 1)} h antes do jogo (mediana)`} />
+            ) : (
+              <StatTile label="CLV" value={m.clv ? signedPct(m.clv.average) : "—"} detail={m.clv ? `${m.clv.bets} com odd de fechamento, com a margem da casa` : "sem cotação depois da aposta"} />
+            )}
           </div>
         ) : (
           <EmptyState title={`Nenhum registro em “${kindLabel}”`}>Registre palpites pelos cards de Betting Intelligence.</EmptyState>
@@ -170,6 +174,7 @@ export default function TrackerPage() {
                         defaultValue={b.closing_odds ?? ""}
                         inputMode="decimal"
                         aria-label={`Odd de fechamento de ${b.selection}`}
+                        title={b.closing_minutes != null ? `Última cotação consultada, ${b.closing_minutes} min antes do jogo` : undefined}
                         placeholder="—"
                         className="w-16 rounded border border-input bg-background px-1.5 py-0.5 text-right text-xs"
                         onBlur={(e) => {

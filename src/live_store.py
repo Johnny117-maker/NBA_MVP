@@ -233,6 +233,15 @@ def read_live_games(db_path: str | Path, day: str) -> list[LiveGame]:
         return [LiveGame.from_dict(json.loads(row[0])) for row in rows]
 
 
+def game_kickoffs(db_path: str | Path) -> dict[str, str]:
+    """Horário de início dos jogos guardados em `live_games` (últimos 7 dias), por `game_key`."""
+    if not state_path(db_path).exists():
+        return {}
+    with connect_state(db_path) as connection:
+        rows = connection.execute("SELECT game_key, json_extract(payload, '$.kickoff') FROM live_games")
+        return {key: kickoff for key, kickoff in rows if kickoff}
+
+
 def called_off_games(db_path: str | Path, today: str) -> set[str]:
     """Jogos adiados, cancelados ou suspensos de pelo menos dois dias atrás (`game_key`).
 

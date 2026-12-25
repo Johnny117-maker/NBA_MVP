@@ -24,6 +24,9 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..entity_ids import normalized_name
+from .odds import no_vig_probabilities
+
 KINDS = ("simulado", "nao_apostado", "apostado")
 AUTO_KIND = "automatico"
 ALL_DAY_KIND = "todos_palpites"
@@ -40,6 +43,7 @@ CREATE TABLE IF NOT EXISTS odds_snapshots (
     PRIMARY KEY (captured_at, game_key, selection_key, bookmaker, line)
 );
 """
+_SNAPSHOT_INDEX = "CREATE INDEX IF NOT EXISTS odds_snapshots_game ON odds_snapshots(game_key, selection_key);"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS bets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,7 +70,9 @@ CREATE TABLE IF NOT EXISTS bets (
     profit REAL,
     closing_odds REAL,
     settled_at TEXT,
-    origin TEXT
+    origin TEXT,
+    closing_fair REAL,
+    closing_minutes INTEGER
 );
 """
 
@@ -92,9 +98,11 @@ def connect(path: str | Path) -> Iterator[sqlite3.Connection]:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=15)) as connection, connection:
         connection.row_factory = sqlite3.Row
-        connection.executescript(_SCHEMA + _SNAPSHOT_TABLE)
-        if "origin" not in {row["name"] for row in connection.execute("PRAGMA table_info(bets)")}:
-            connection.execute("ALTER TABLE bets ADD COLUMN origin TEXT")  # bancos de antes da coluna
+        connection.executescript(_SCHEMA + _SNAPSHOT_TABLE + _SNAPSHOT_INDEX)
+        existing = {row["name"] for row in connection.execute("PRAGMA table_info(bets)")}
+        for name, kind in (("origin", "TEXT"), ("closing_fair", "REAL"), ("closing_minutes", "INTEGER")):
+            if name not in existing:  # bancos de antes da coluna
+                connection.execute(f"ALTER TABLE bets ADD COLUMN {name} {kind}")
         if "line" not in _snapshot_key(connection):
             _widen_snapshot_key(connection)
         yield connection
@@ -208,7 +216,11 @@ def update_bet(
         raise ValueError(f"Tipo de registro inválido: {kind!r}")
     with connect(path) as connection:
         if closing_odds is not None:
-            connection.execute("UPDATE bets SET closing_odds=? WHERE id=?", (closing_odds, bet_id))
+            # Odd digitada à mão: a chance sem margem e o horário da cotação automática não valem mais.
+            connection.execute(
+                "UPDATE bets SET closing_odds=?, closing_fair=NULL, closing_minutes=NULL WHERE id=?",
+                (closing_odds, bet_id),
+            )
         if kind is not None:
             connection.execute("UPDATE bets SET kind=? WHERE id=?", (kind, bet_id))
 
@@ -309,6 +321,62 @@ def settle_bets(
     return changed
 
 
+def _selection_keys(bet: Mapping[str, Any]) -> tuple[str, str, float | None]:
+    """Chaves da seleção e do lado contrário em `odds_snapshots`, e a linha do lado contrário."""
+    market, side, line = bet["market"], bet["side"], bet["line"]
+    other = {"Over": "Under", "Under": "Over"}.get(side)
+    if bet["bet_type"] == "player":
+        name = normalized_name(bet["selection"])
+        return f"{name}|{market}|{side}", f"{name}|{market}|{other}", line
+    if market == "total":
+        return f"total|{side}", f"total|{other}", line
+    _, home, away = bet["game_key"].split(":")
+    rival = away if bet["team"] == home else home
+    return f"{market}|{bet['team']}", f"{market}|{rival}", None if line is None else -line
+
+
+def fill_closing_odds(path: str | Path, kickoffs: Mapping[str, str]) -> int:
+    """Odd de fechamento dos jogos já começados: a última cotação antes do início, na mesma casa e linha.
+
+    Só vale cotação posterior ao registro da aposta. `closing_minutes` diz quanto tempo antes do jogo ela
+    é: sem consulta perto do início, o fechamento é só aproximado. Nunca troca a odd digitada à mão.
+    """
+    now, filled = now_iso(), 0
+    with connect(path) as connection:
+        bets = connection.execute(
+            "SELECT * FROM bets WHERE closing_odds IS NULL AND odds IS NOT NULL AND bookmaker IS NOT NULL"
+        ).fetchall()
+        for bet in bets:
+            kickoff = pd.to_datetime(kickoffs.get(bet["game_key"]), utc=True, errors="coerce")
+            if pd.isna(kickoff) or kickoff > pd.Timestamp(now):
+                continue
+            selection, other, other_line = _selection_keys(bet)
+            quote = (
+                "SELECT captured_at, odds FROM odds_snapshots WHERE game_key=? AND bookmaker=? "
+                "AND selection_key=? AND line IS ? AND captured_at>? AND captured_at<? "
+                "ORDER BY captured_at DESC LIMIT 1"
+            )
+            where = (bet["game_key"], bet["bookmaker"])
+            start = kickoff.isoformat(timespec="seconds")
+            last = connection.execute(
+                quote, (*where, selection, bet["line"], bet["created_at"], start)
+            ).fetchone()
+            if last is None:
+                continue
+            rival = connection.execute(
+                quote, (*where, other, other_line, bet["created_at"], start)
+            ).fetchone()
+            paired = rival is not None and rival["captured_at"] == last["captured_at"]
+            fair = no_vig_probabilities(last["odds"], rival["odds"])[0] if paired else None
+            minutes = int((kickoff - pd.Timestamp(last["captured_at"])).total_seconds() // 60)
+            filled += connection.execute(
+                "UPDATE bets SET closing_odds=?, closing_fair=?, closing_minutes=? "
+                "WHERE id=? AND closing_odds IS NULL",
+                (last["odds"], fair, minutes, bet["id"]),
+            ).rowcount
+    return filled
+
+
 def _group_metrics(rows: pd.DataFrame) -> dict:
     settled = rows.loc[rows["status"].isin(["ganha", "perdida"])]
     priced = rows.loc[rows["profit"].notna() & rows["status"].ne("pendente")]
@@ -381,6 +449,19 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
         if len(with_close)
         else None
     )
+    # Sem margem: retorno esperado da odd pega se a chance real for a do fechamento. É a medida que vale:
+    # a de cima já nasce perto de zero mesmo quando a aposta só paga a margem da casa.
+    fair = data.loc[data["closing_fair"].notna() & data["odds"].notna()]
+    if clv is not None:
+        clv["no_vig"] = (
+            {
+                "bets": int(len(fair)),
+                "average": float((fair["odds"] * fair["closing_fair"] - 1).mean()),
+                "median_minutes": float(fair["closing_minutes"].median()),
+            }
+            if len(fair)
+            else None
+        )
     return {
         "by_kind": by_kind,
         "by_market": by_market,

@@ -16,7 +16,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from .live_providers import ApiKeys
-from .live_store import called_off_games, read_live_games, set_state
+from .live_store import read_live_games, set_state
 from .live_types import EASTERN, utc_now
 from .season_sync import SeasonSync
 
@@ -77,24 +77,13 @@ def last_game_day(db_path: str | Path) -> str | None:
 def _settle_tracker(db_path: str | Path, today: str) -> int:
     import os
 
-    from .betting import tracker
-    from .betting.service import load_context
+    from .betting.service import settle_tracker
 
     # Ao lado do banco recebido (nunca o arquivo real quando o banco é de teste), como as previsões.
     path = Path(os.environ.get("NBA_TRACKER_PATH") or Path(db_path).with_name("bet_tracker.sqlite"))
     if not path.exists():
         return 0
-    context = load_context(db_path)
-    if context["history"].empty:
-        return 0
-    return tracker.settle_bets(
-        path,
-        context["history"],
-        context["team_table"],
-        today,
-        context["player_aliases"],
-        called_off_games(db_path, today),
-    )
+    return settle_tracker(db_path, path, today)
 
 
 def _sync_play_types(db_path: Path) -> dict:

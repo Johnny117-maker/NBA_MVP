@@ -41,7 +41,7 @@ from src.betting.odds_feed import fetch_game_odds, fetch_prop_odds
 from src.betting.parlay import Leg, analyze_parlay
 from src.betting.team_ratings import team_summary
 from src.live_providers import FeedClient, ProviderError
-from src.live_store import called_off_games, connect_state, get_state, set_state
+from src.live_store import connect_state, get_state, set_state
 from src.logging_setup import configure_logging
 from src.ml import inference, tracking
 from src.provider_settings import load_api_keys
@@ -590,14 +590,9 @@ def _settle_finished() -> int:
 
     Só no botão "liquidar" (POST /api/bets/settle); a tarefa diária faz o mesmo. GETs não gravam resultados.
     """
-    context = service.load_context(db_path())
     today = service.today_et().isoformat()
-    args = (context["history"], context["team_table"], today, context["player_aliases"])
-    called_off = called_off_games(db_path(), today)
-    memory = tracking.predictions_path(tracker_path())
-    if memory.exists():
-        tracking.settle_predictions(memory, *args, called_off)
-    return tracker.settle_bets(tracker_path(), *args, called_off)
+    tracking.settle_from_database(db_path(), today, tracking.predictions_path(tracker_path()))
+    return service.settle_tracker(db_path(), tracker_path(), today)
 
 
 @app.get("/api/bets")

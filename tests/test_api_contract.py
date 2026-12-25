@@ -91,13 +91,14 @@ TEAM_ROW = TEAM_BRIEF | {"pts_per_game", "opp_pts_per_game", "games"}
 BET = {
     "id", "game_date", "matchup", "kind", "market", "side", "line", "selection", "odds", "bookmaker",
     "probability", "expected_value", "stake", "status", "result_value", "profit", "closing_odds",
+    "closing_minutes",
 }  # fmt: skip
 GROUP = {
     "bets", "settled", "wins", "win_rate", "staked", "profit", "roi", "avg_odds", "avg_expected_value",
 }  # fmt: skip
 METRICS = {"by_kind", "by_market", "by_odds_band", "by_player", "cumulative", "clv"}
 CUMULATIVE = {"kind", "n", "date", "profit"}
-CLV = {"bets", "average"}
+CLV = {"bets", "average", "no_vig"}
 # web/src/app/multiplas/page.tsx — ParlayResult
 PARLAY = {
     "legs", "combined_odds", "independent_probability", "joint_probability", "correlation_effect",

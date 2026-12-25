@@ -656,6 +656,55 @@ def test_consulta_guarda_todos_os_jogos_e_linhas_e_o_movimento_segue_a_mesma_lin
     assert tracker.line_movements(path, ["sem cotação"]) == {}
 
 
+def test_fechamento_automatico_usa_a_ultima_cotacao_antes_do_jogo(tmp_path, monkeypatch):
+    path, game = tmp_path / "bt.sqlite", "2026-12-25:AAA:BBB"
+
+    def at(clock):
+        monkeypatch.setattr(tracker, "now_iso", lambda: f"2026-12-25T{clock}:00+00:00")
+
+    def save(clock, over, under, line=20.5, spread=1.9):
+        at(clock)
+        base = dict(game_key=game, bookmaker="Casa")
+        rows = [("josesilva|pts|Over", line, over), ("josesilva|pts|Under", line, under)]
+        rows += [("spread|AAA", -4.5, spread), ("spread|BBB", 4.5, 1.9), ("moneyline|AAA", None, 1.5)]
+        tracker.save_odds_snapshot(path, [base | dict(selection_key=k, line=x, odds=o) for k, x, o in rows])
+
+    common = dict(game_date="2026-12-25", game_key=game, matchup="BBB @ AAA", kind="simulado", stake=1)
+    common |= dict(bookmaker="Casa", probability=0.55, odds=2.0)
+    prop = common | dict(bet_type="player", market="pts", side="Over", line=20.5, selection="José Silva")
+    side = common | dict(
+        bet_type="game", market="spread", side="cover", line=-4.5, selection="AAA", team="AAA"
+    )
+    winner = side | dict(market="moneyline", side="win", line=None)
+    save("10:00", 2.0, 1.8)
+    at("10:01")
+    for bet in (prop, side, winner, prop | dict(line=21.5), prop | dict(bookmaker="Outra")):
+        tracker.add_bet(path, bet)
+    save("12:00", 1.9, 1.9)
+    save("17:30", 1.8, 2.0, spread=1.8)
+    save("18:30", 1.2, 4.0)  # jogo em andamento: não é fechamento
+    at("17:45")
+    assert tracker.fill_closing_odds(path, {game: "2026-12-25T18:00Z"}) == 0  # ainda não começou
+    at("23:00")
+    assert tracker.fill_closing_odds(path, {}) == 0  # sem horário do jogo não há fechamento
+    assert tracker.fill_closing_odds(path, {game: "2026-12-25T18:00Z"}) == 3
+    assert tracker.fill_closing_odds(path, {game: "2026-12-25T18:00Z"}) == 0
+    bets = tracker.list_bets(path)
+    assert bets["closing_odds"].tolist()[:3] == [1.8, 1.8, 1.5]
+    assert bets["closing_odds"].isna().tolist()[3:] == [True, True]  # outra linha e outra casa não servem
+    assert bets["closing_minutes"].tolist()[:3] == [30, 30, 30]
+    fair_prop, fair_spread = (1 / 1.8) / (1 / 1.8 + 1 / 2.0), (1 / 1.8) / (1 / 1.8 + 1 / 1.9)
+    assert bets["closing_fair"].tolist()[:2] == pytest.approx([fair_prop, fair_spread])
+    assert pd.isna(bets["closing_fair"][2])  # sem o outro lado cotado não há chance sem margem
+    no_vig = tracker.metrics(bets)["clv"]["no_vig"]
+    assert no_vig["bets"] == 2 and no_vig["median_minutes"] == 30
+    assert no_vig["average"] == pytest.approx((2 * fair_prop + 2 * fair_spread) / 2 - 1)
+    tracker.update_bet(path, int(bets["id"][0]), closing_odds=1.7)  # a digitada à mão vale e fica
+    assert tracker.fill_closing_odds(path, {game: "2026-12-25T18:00Z"}) == 0
+    manual = tracker.list_bets(path).iloc[0]
+    assert manual["closing_odds"] == 1.7 and pd.isna(manual["closing_fair"])
+
+
 def test_banco_antigo_ganha_a_chave_nova_sem_perder_cotacoes_nem_apostas(tmp_path):
     path = tmp_path / "bt.sqlite"
     tracker.add_auto_bets(path, [_auto(player_id=1)], 10, 3)

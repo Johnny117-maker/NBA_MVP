@@ -23,7 +23,7 @@ from ..data_quality import bulletin_usable
 from ..entity_ids import normalized_name
 from ..injuries import injury_snapshot
 from ..live_providers import team_code
-from ..live_store import get_state, read_live_games, set_state
+from ..live_store import called_off_games, game_kickoffs, get_state, read_live_games, set_state
 from ..live_types import LiveGame, utc_now
 from . import grading
 from .backtest import calibrate_over, fit_calibration, probability_backtest
@@ -37,7 +37,7 @@ from .markets import (
 )
 from .odds import edge, expected_value, implied_probability, no_vig_probabilities
 from .team_ratings import head_to_head, rest_days, team_game_table, team_summary
-from .tracker import line_movements
+from .tracker import fill_closing_odds, line_movements, settle_bets
 
 ML_STATE_PREFIX = "ml_projections:"  # gravado por src/ml/inference.run_projections
 
@@ -770,6 +770,22 @@ def build_board(
             "min_reading_probability": MIN_READING_PROBABILITY,
         },
     }
+
+
+def settle_tracker(db_path: str | Path, tracker_path: str | Path, today: str) -> int:
+    """Preenche a odd de fechamento e liquida as apostas de dias encerrados. Devolve quantas liquidou."""
+    context = load_context(db_path)
+    if context["history"].empty:
+        return 0
+    fill_closing_odds(tracker_path, game_kickoffs(db_path))
+    return settle_bets(
+        tracker_path,
+        context["history"],
+        context["team_table"],
+        today,
+        context["player_aliases"],
+        called_off_games(db_path, today),
+    )
 
 
 def _team_brief(row: dict | None) -> dict | None:
