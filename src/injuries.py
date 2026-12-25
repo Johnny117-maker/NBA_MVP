@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from pathlib import Path
 
@@ -72,6 +73,15 @@ def _row(athlete_id, name, team, position, status, injury, reported, estimated, 
     )
 
 
+def _athlete_id(athlete: dict) -> str:
+    """O boletim da ESPN não traz mais `athlete.id`: o número só vem no endereço da página do atleta."""
+    links = athlete.get("links") or []
+    found = re.search(
+        r"/player/_/id/(\d+)", " ".join(str(link.get("href")) for link in links if isinstance(link, dict))
+    )
+    return athlete.get("id") or (found[1] if found else "")
+
+
 def parse_espn_injuries(payload: dict) -> pd.DataFrame:
     if not isinstance(payload, dict) or not isinstance(payload.get("injuries"), list):
         raise ValueError("Formato do boletim ESPN mudou; lista anterior preservada.")
@@ -94,7 +104,7 @@ def parse_espn_injuries(payload: dict) -> pd.DataFrame:
                 status = status.get("description", status.get("name", ""))
             rows.append(
                 _row(
-                    athlete.get("id", ""),
+                    _athlete_id(athlete),
                     athlete.get("displayName", ""),
                     code,
                     athlete.get("position", {}).get("abbreviation", ""),

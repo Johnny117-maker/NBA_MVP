@@ -132,6 +132,14 @@ def test_espn_schema_identity_unknown_status_and_empty_confirmed_bulletin():
     assert frame.iloc[0].status == "Não classificado"
     assert frame.iloc[0].estimated_return == ""
     assert parse_espn_injuries({"injuries": []}).empty
+    # Formato de 25/12/2026: sem `athlete.id`, só o endereço da página do atleta.
+    without_id = espn_payload("Out")
+    athlete = without_id["injuries"][0]["injuries"][0]["athlete"]
+    del athlete["id"]
+    with pytest.raises(ValueError, match="não identificado"):
+        parse_espn_injuries(without_id)
+    athlete["links"] = [{"href": "https://www.espn.com/nba/player/_/id/4397183/fulano"}]
+    assert parse_espn_injuries(without_id).iloc[0].athlete_id == "4397183"
     with pytest.raises(ValueError):
         parse_espn_injuries({"changed": []})
 
