@@ -318,6 +318,10 @@ def _quote_age(updated_at: str | None, now: datetime) -> float | None:
     return None if pd.isna(stamp) else max(0.0, (now - stamp.to_pydatetime()).total_seconds() / 60)
 
 
+def _movement_key(quote: dict) -> tuple[str, str, str]:
+    return quote["game_key"], quote["selection_key"], quote["bookmaker"]
+
+
 def _player_card(
     game: LiveGame,
     player: dict,
@@ -595,9 +599,7 @@ def build_board(
                     coefficient_of_variation=0.3,
                     injury_bulletin_ok=bulletin_ok,
                     quote_age_minutes=_quote_age(quote.get("updated_at"), now),
-                    line_moved=bool(
-                        movements.get(f"{quote['selection_key']}|{quote['bookmaker']}", {}).get("moved")
-                    ),
+                    line_moved=bool(movements.get(_movement_key(quote), {}).get("moved")),
                     back_to_back=rest.get(quote["team"]) == 1,
                 )
                 game_cards.append(
@@ -606,7 +608,7 @@ def build_board(
                         projection,
                         quote,
                         ctx,
-                        movements.get(f"{quote['selection_key']}|{quote['bookmaker']}"),
+                        movements.get(_movement_key(quote)),
                     )
                 )
         if open_for_bets:
@@ -645,7 +647,7 @@ def build_board(
                     if market in priced_markets:
                         market_quotes = [q for q in by_name[name_key] if q["market"] == market]
                         for quote in _best_quotes(market_quotes, ("market",)):
-                            mv_key = f"{quote['selection_key']}|{quote['bookmaker']}"
+                            mv_key = _movement_key(quote)
                             ctx.quote_age_minutes = _quote_age(quote.get("updated_at"), now)
                             ctx.line_moved = bool(movements.get(mv_key, {}).get("moved"))
                             card = _player_card(
@@ -737,8 +739,8 @@ def build_board(
         if c["probability"] >= MIN_READING_PROBABILITY and (not c["risks"] or c["confidence"] != "Baixa")
     ][:MAX_READINGS]
     line_alerts = [
-        {"selection": key.split("|")[0], "detail": value}
-        for key, value in movements.items()
+        {"selection": f"{selection.split('|')[0]} · {game_key.split(':', 1)[-1]}", "detail": value}
+        for (game_key, selection, _book), value in movements.items()
         if value["moved"]
     ]
     return {

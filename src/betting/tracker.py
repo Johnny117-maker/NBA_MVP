@@ -29,6 +29,17 @@ AUTO_KIND = "automatico"
 ALL_DAY_KIND = "todos_palpites"
 STATUSES = ("pendente", "ganha", "perdida", "devolvida", "anulada")
 
+_SNAPSHOT_TABLE = """
+CREATE TABLE IF NOT EXISTS odds_snapshots (
+    captured_at TEXT NOT NULL,
+    game_key TEXT NOT NULL,
+    selection_key TEXT NOT NULL,
+    bookmaker TEXT NOT NULL,
+    line REAL,
+    odds REAL NOT NULL,
+    PRIMARY KEY (captured_at, game_key, selection_key, bookmaker, line)
+);
+"""
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS bets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,16 +68,23 @@ CREATE TABLE IF NOT EXISTS bets (
     settled_at TEXT,
     origin TEXT
 );
-CREATE TABLE IF NOT EXISTS odds_snapshots (
-    captured_at TEXT NOT NULL,
-    game_key TEXT NOT NULL,
-    selection_key TEXT NOT NULL,
-    bookmaker TEXT NOT NULL,
-    line REAL,
-    odds REAL NOT NULL,
-    PRIMARY KEY (captured_at, selection_key, bookmaker)
-);
 """
+
+
+def _snapshot_key(connection: sqlite3.Connection) -> set[str]:
+    return {row["name"] for row in connection.execute("PRAGMA table_info(odds_snapshots)") if row["pk"]}
+
+
+def _widen_snapshot_key(connection: sqlite3.Connection) -> None:
+    """Bancos de antes de 25/12/2026: a chave sem jogo e linha fazia uma cotação apagar a outra."""
+    connection.execute("BEGIN IMMEDIATE")
+    if "line" not in _snapshot_key(connection):  # outro processo pode ter migrado enquanto este esperava
+        connection.execute("ALTER TABLE odds_snapshots RENAME TO odds_snapshots_old")
+        connection.execute(_SNAPSHOT_TABLE)
+        columns = "captured_at,game_key,selection_key,bookmaker,line,odds"
+        connection.execute(f"INSERT INTO odds_snapshots ({columns}) SELECT {columns} FROM odds_snapshots_old")
+        connection.execute("DROP TABLE odds_snapshots_old")
+    connection.commit()
 
 
 @contextmanager
@@ -74,9 +92,11 @@ def connect(path: str | Path) -> Iterator[sqlite3.Connection]:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=15)) as connection, connection:
         connection.row_factory = sqlite3.Row
-        connection.executescript(_SCHEMA)
+        connection.executescript(_SCHEMA + _SNAPSHOT_TABLE)
         if "origin" not in {row["name"] for row in connection.execute("PRAGMA table_info(bets)")}:
             connection.execute("ALTER TABLE bets ADD COLUMN origin TEXT")  # bancos de antes da coluna
+        if "line" not in _snapshot_key(connection):
+            _widen_snapshot_key(connection)
         yield connection
 
 
@@ -365,30 +385,40 @@ def save_odds_snapshot(path: str | Path, quotes: list[dict]) -> None:
         )
 
 
-def line_movements(path: str | Path, game_keys: list[str]) -> dict[str, dict]:
-    """Primeira e última cotação de cada seleção/casa; marca mudança de linha ou de odd ≥ 5%."""
+def line_movements(path: str | Path, game_keys: list[str]) -> dict[tuple[str, str, str], dict]:
+    """Primeira e última cotação por (jogo, seleção, casa); marca mudança de linha ou de odd ≥ 5%.
+
+    Com várias linhas na mesma consulta, parte da principal (odd mais perto de 2,00) e segue essa mesma
+    linha; só quando a casa a retira compara com a principal da última consulta.
+    """
     if not game_keys:
         return {}
     with connect(path) as connection:
         rows = pd.read_sql_query(
-            f"SELECT * FROM odds_snapshots WHERE game_key IN ({','.join('?' * len(game_keys))}) "
-            "ORDER BY captured_at",
+            f"SELECT * FROM odds_snapshots WHERE game_key IN ({','.join('?' * len(game_keys))})",
             connection,
             params=game_keys,
         )
+    key = ["game_key", "selection_key", "bookmaker"]
+    rows["gap"] = (1 / rows["odds"] - 0.5).abs()
+    rows = rows.sort_values("gap", kind="stable")
+    times = rows.groupby(key)["captured_at"]
+    first = rows[rows["captured_at"].eq(times.transform("min"))].drop_duplicates(key)
+    last = rows[rows["captured_at"].eq(times.transform("max"))]
+    same_line = last.merge(first[[*key, "line"]], on=[*key, "line"])
+    last = pd.concat([same_line, last]).drop_duplicates(key)
     result = {}
-    for (selection, book), group in rows.groupby(["selection_key", "bookmaker"]):
-        first, last = group.iloc[0], group.iloc[-1]
-        moved = (first["line"] != last["line"] and pd.notna(first["line"])) or abs(
-            last["odds"] / first["odds"] - 1
+    for row in first.merge(last, on=key, suffixes=("_first", "_last")).to_dict("records"):
+        moved = (row["line_first"] != row["line_last"] and pd.notna(row["line_first"])) or abs(
+            row["odds_last"] / row["odds_first"] - 1
         ) >= 0.05
-        result[f"{selection}|{book}"] = {
-            "first_line": first["line"],
-            "last_line": last["line"],
-            "first_odds": float(first["odds"]),
-            "last_odds": float(last["odds"]),
-            "first_at": first["captured_at"],
-            "last_at": last["captured_at"],
+        result[row["game_key"], row["selection_key"], row["bookmaker"]] = {
+            "first_line": row["line_first"],
+            "last_line": row["line_last"],
+            "first_odds": float(row["odds_first"]),
+            "last_odds": float(row["odds_last"]),
+            "first_at": row["captured_at_first"],
+            "last_at": row["captured_at_last"],
             "moved": bool(moved),
         }
     return result

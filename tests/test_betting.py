@@ -1,4 +1,5 @@
 import math
+import sqlite3
 
 import numpy as np
 import pandas as pd
@@ -601,7 +602,78 @@ def test_movimento_de_linha(tmp_path):
     time.sleep(1.1)
     tracker.save_odds_snapshot(path, [{**quote, "line": 21.5}])
     moves = tracker.line_movements(path, ["K"])
-    assert moves["x|pts|Over|Casa"]["moved"] is True
+    assert moves["K", "x|pts|Over", "Casa"]["moved"] is True
+
+
+def test_consulta_guarda_todos_os_jogos_e_linhas_e_o_movimento_segue_a_mesma_linha(tmp_path, monkeypatch):
+    path = tmp_path / "bt.sqlite"
+
+    def save(stamp, *quotes):
+        monkeypatch.setattr(tracker, "now_iso", lambda: stamp)
+        fields = ("game_key", "selection_key", "line", "odds")
+        rows = [dict(zip(fields, q, strict=True), bookmaker="Casa") for q in quotes]
+        tracker.save_odds_snapshot(path, rows)
+
+    total, prop, winner = "total|Over", "x|pts|Over", "moneyline|AAA"
+    save(
+        "2026-12-25T10:00:00+00:00",
+        ("G1", total, 220.5, 1.90),
+        ("G2", total, 235.0, 1.90),  # mesma seleção e casa, outro jogo
+        ("G1", prop, 15.5, 1.40),  # linhas alternativas do mesmo jogador
+        ("G1", prop, 18.5, 1.95),
+        ("G1", prop, 21.5, 2.90),
+        ("G1", winner, None, 1.50),
+    )
+    save(
+        "2026-12-25T12:00:00+00:00",
+        ("G1", total, 220.5, 1.91),
+        ("G2", total, 236.5, 1.90),
+        ("G1", prop, 15.5, 1.60),
+        ("G1", prop, 18.5, 1.97),  # a principal de antes quase não mudou
+        ("G1", prop, 19.5, 2.00),
+        ("G1", winner, None, 1.70),
+    )
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone() == (12,)
+    moves = tracker.line_movements(path, ["G1", "G2"])
+    assert {key[:2]: value["moved"] for key, value in moves.items()} == {
+        ("G1", total): False,
+        ("G2", total): True,
+        ("G1", prop): False,
+        ("G1", winner): True,
+    }
+    assert (moves["G1", prop, "Casa"]["first_line"], moves["G1", prop, "Casa"]["last_line"]) == (18.5, 18.5)
+    save("2026-12-25T14:00:00+00:00", ("G1", prop, 19.5, 1.90), ("G1", prop, 22.5, 2.60))
+    moved = tracker.line_movements(path, ["G1"])["G1", prop, "Casa"]  # a casa retirou a 18,5
+    assert moved["moved"] and (moved["first_line"], moved["last_line"]) == (18.5, 19.5)
+    assert tracker.line_movements(path, ["sem cotação"]) == {}
+
+
+def test_banco_antigo_ganha_a_chave_nova_sem_perder_cotacoes_nem_apostas(tmp_path):
+    path = tmp_path / "bt.sqlite"
+    tracker.add_auto_bets(path, [_auto(player_id=1)], 10, 3)
+    old = [("t1", "G1", "total|Over", "Casa", 220.5, 1.9), ("t1", "G1", "moneyline|A", "Casa", None, 1.5)]
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE odds_snapshots")
+        connection.execute(
+            "CREATE TABLE odds_snapshots (captured_at TEXT NOT NULL, game_key TEXT NOT NULL, "
+            "selection_key TEXT NOT NULL, bookmaker TEXT NOT NULL, line REAL, odds REAL NOT NULL, "
+            "PRIMARY KEY (captured_at, selection_key, bookmaker))"
+        )
+        connection.executemany("INSERT INTO odds_snapshots VALUES (?,?,?,?,?,?)", old)
+    for _ in range(2):  # a 2ª abertura não migra de novo
+        with tracker.connect(path) as connection:
+            rows = [tuple(r) for r in connection.execute("SELECT * FROM odds_snapshots ORDER BY rowid")]
+            assert rows == old
+            tables = {r["name"] for r in connection.execute("SELECT name FROM sqlite_master")}
+            assert "odds_snapshots_old" not in tables
+    quotes = [
+        dict(game_key=g, selection_key="total|Over", bookmaker="Casa", line=1.5, odds=1.9) for g in "AB"
+    ]
+    tracker.save_odds_snapshot(path, quotes)
+    with tracker.connect(path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0] == 4
+    assert len(tracker.list_bets(path)) == 1
 
 
 # ------------------------------------------------------------------ odds feed
