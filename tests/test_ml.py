@@ -90,6 +90,25 @@ def test_escolha_de_distribuicao_e_ece():
     assert cal.expected_calibration_error(np.clip(p + 0.2, 0, 1), y) > 0.1
 
 
+def test_dispersao_por_tamanho_acerta_a_faixa_de_titulares_e_reservas():
+    rng = np.random.default_rng(0)
+    mean = rng.uniform(3, 30, 8000)
+    shape = 0.15 * mean**1.4  # como nos pontos reais: reserva varia mais, em proporção, que titular
+    actual = rng.negative_binomial(shape, shape / (shape + mean))
+
+    def outside(params, group):
+        """Fração acima do percentil 90 e abaixo do 10, pela própria P(X > linha)."""
+        over = cal.over_probability(params, mean[group], actual[group] + 0.5)
+        at_least = cal.over_probability(params, mean[group], actual[group] - 0.5)
+        return float(np.mean(at_least < 0.1) + np.mean(over > 0.9))
+
+    sized, single = cal.fit_sized_negbin(mean, actual), cal.fit_distribution("negbin", mean, actual)
+    assert sized["power"] == pytest.approx(1.4, abs=0.15)
+    stars = mean > 25
+    assert outside(sized, stars) == pytest.approx(0.2, abs=0.05)
+    assert outside(single, stars) < 0.1  # a dispersão única alarga demais a faixa do titular
+
+
 def _gate_rows(gain: float, folds: int = 5, n: int = 1500, seed: int = 0):
     rng = np.random.default_rng(seed)
     parts, reports = [], []

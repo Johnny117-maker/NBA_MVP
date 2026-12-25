@@ -223,6 +223,9 @@ def _fit_policy(rows: pd.DataFrame, future: pd.DataFrame, columns: list[str], st
     calibrator, _ = cal.choose_calibrator(
         cal.over_probability(dist, mean_val, line_val), (y_val > line_val).astype(float)
     )
+    # Só a faixa de pontos: com uma dispersão única, a de quem projeta 25+ cobria 98% dos jogos em vez de 80%.
+    # As chances seguem com `dist`: trocá-la também nelas não melhorou o Brier nas linhas reais das casas.
+    spread = cal.fit_sized_negbin(mean_val, y_val) if stat == "pts" else dist
     return {
         "selected": selected,
         "validation_mae": val_mae[selected],
@@ -230,7 +233,7 @@ def _fit_policy(rows: pd.DataFrame, future: pd.DataFrame, columns: list[str], st
         "calibrator": calibrator.method,
         "mean": mean_future,
         "over": lambda mean, lines: calibrator.predict(cal.over_probability(dist, mean, lines)),
-        "raw_over": lambda mean, lines: cal.over_probability(dist, mean, lines),
+        "range_over": lambda mean, lines: cal.over_probability(spread, mean, lines),
         "train_period": [
             train["game_date"].min().date().isoformat(),
             train["game_date"].max().date().isoformat(),
@@ -243,7 +246,7 @@ def _projection(policy: dict, mean: float) -> dict:
     size = int(np.ceil(mean * 3)) + GRID_PADDING
     lines = np.arange(size) + 0.5
     means = np.full(size, mean)
-    cdf = 1 - policy["raw_over"](means, lines)  # P(X ≤ k)
+    cdf = 1 - policy["range_over"](means, lines)  # P(X ≤ k)
     low = int(np.argmax(cdf >= 0.1)) if (cdf >= 0.1).any() else 0
     high = int(np.argmax(cdf >= 0.9)) if (cdf >= 0.9).any() else size - 1
     over = np.clip(policy["over"](means, lines), 0.001, 0.999)

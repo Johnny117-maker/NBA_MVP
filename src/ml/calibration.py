@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from scipy.optimize import minimize
 from scipy.special import expit
 from scipy.stats import nbinom, norm, poisson
 from sklearn.isotonic import IsotonicRegression
@@ -26,6 +27,17 @@ def fit_distribution(kind: str, mean: np.ndarray, actual: np.ndarray) -> dict:
     # Normal com desvio proporcional à raiz da média (a variância de contagens cresce com a média).
     scale = float(np.sqrt(np.mean((actual - mean) ** 2 / np.maximum(mean, 0.5))))
     return {"kind": kind, "scale": scale}
+
+
+def fit_sized_negbin(mean: np.ndarray, actual: np.ndarray) -> dict:
+    """Binomial negativa de dispersão `shape · média^power`: titular varia menos, em proporção."""
+    mean = np.maximum(mean, 1e-6)
+
+    def loss(theta: np.ndarray) -> float:
+        return -float(np.mean(_nb(mean, np.exp(theta[0] + theta[1] * np.log(mean))).logpmf(actual)))
+
+    log_shape, power = minimize(loss, [np.log(4.0), 0.5], method="Nelder-Mead").x
+    return {"kind": "negbin", "shape": float(np.exp(log_shape)), "power": float(power)}
 
 
 def log_score(params: dict, mean: np.ndarray, actual: np.ndarray) -> float:
@@ -57,6 +69,7 @@ def over_probability(params: dict, mean: np.ndarray, line: np.ndarray) -> np.nda
         return poisson(mean).sf(threshold)
     if params["kind"] == "negbin":
         shape = params["player_shape"] if "player_shape" in params else params["shape"]
+        shape = shape * mean ** params.get("power", 0.0)
         return _nb(mean, shape).sf(threshold)
     sd = params["scale"] * np.sqrt(np.maximum(mean, 0.5))
     return norm.sf(threshold + 0.5, mean, sd)

@@ -40,6 +40,8 @@ Para cada janela de teste (cerca de um mês):
 
 São 9 janelas: 2024-25 (4), 2025-26 (4) e 2026-27 (1). As variáveis de um jogo nunca usam o próprio jogo nem jogos posteriores; há um teste automático que altera o último jogo e confirma que nenhuma variável muda. A titularidade e os minutos ausentes do time só se conhecem perto do jogo, por isso ficam fora do conjunto de produção (`LATE_FEATURES`). O critério `sem_vazamento` reprova qualquer modelo que as use.
 
+**Faixa de pontos (10–90%):** usa uma dispersão que acompanha o tamanho da projeção (`fit_sized_negbin`). Com a dispersão única, a faixa de quem projeta acima de 25 pontos continha 98% dos resultados de 2026-27; com esta, 87% (o alvo é 80%, e a contagem inteira arredonda para cima). As **chances** de over/under continuam na dispersão única: em 4 771 linhas reais de pontos já liquidadas (04 a 23/12/2026), trocar também as chances levou o Brier de 0,2415 para 0,2437 (IC 95% da diferença: −0,0008 a +0,0054), sem ganho comprovado.
+
 **Linha sintética:** não há histórico de linhas das casas, então a probabilidade de over é medida contra `floor(referência) + 0,5`, onde a referência é o método atual. Isso mede a calibração, não a lucratividade. ROI histórico não é calculado, porque exigiria inventar linhas e preços.
 
 ## Critérios de promoção (todos obrigatórios)
