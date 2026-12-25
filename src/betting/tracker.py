@@ -15,7 +15,7 @@ Também guarda as consultas de odds (`odds_snapshots`) para detectar mudança de
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -122,6 +122,20 @@ def add_bet(path: str | Path, bet: dict) -> int:
         return int(cursor.lastrowid or 0)
 
 
+def is_registered(path: str | Path, bet: dict) -> bool:
+    """Já existe um registro manual pendente do mesmo tipo e do mesmo palpite?"""
+    keys = "kind game_key market side line player_id team".split()
+    with connect(path) as connection:
+        return (
+            connection.execute(
+                "SELECT 1 FROM bets WHERE origin IS NULL AND status='pendente' AND "
+                + " AND ".join(f"{key} IS ?" for key in keys),
+                [bet.get(key) for key in keys],
+            ).fetchone()
+            is not None
+        )
+
+
 def add_auto_bets(path: str | Path, bets: list[dict], daily_limit: int, game_limit: int) -> int:
     """Grava as indicações do dia (a 1ª consulta vale). Os limites valem entre consultas: `daily_limit`
     por dia, `game_limit` por jogo, uma por jogador e, nos mercados de jogo, uma por mercado.
@@ -226,11 +240,13 @@ def resolve(
     players: pd.DataFrame,
     teams: pd.DataFrame,
     aliases: Mapping[int, int] | None = None,
+    called_off: Collection[str] = (),
 ) -> tuple[str, float | None] | None:
     """Status e valor real de um palpite; `None` = box score ainda não chegou.
 
     `players` e `teams` vêm de `index_by_day` (por `player_id` e por `team`). `aliases` leva o ID
     provisório (negativo) ao oficial: depois da reconciliação o box score só existe com o oficial.
+    `called_off`: jogos que não aconteceram (`called_off_games`); sem box score, o palpite é anulado.
     """
     day, team_key = bet["game_date"], (bet["team"], bet["game_date"])
     if bet["bet_type"] == "player":
@@ -238,9 +254,10 @@ def resolve(
         if (player, day) in players.index:
             value = float(players.loc[(player, day), bet["market"]])
             return _outcome(value, bet["line"], bet["side"]), value
-        return ("anulada", None) if team_key in teams.index else None  # o time jogou e o atleta não entrou
+        # O time jogou e o atleta não entrou, ou o jogo não aconteceu.
+        return ("anulada", None) if team_key in teams.index or bet["game_key"] in called_off else None
     if team_key not in teams.index:
-        return None
+        return ("anulada", None) if bet["game_key"] in called_off else None
     row = teams.loc[team_key]
     margin = float(row["pts"] - row["opp_pts"])
     if bet["market"] == "moneyline":
@@ -267,6 +284,7 @@ def settle_bets(
     team_games: pd.DataFrame,
     today: str,
     aliases: Mapping[int, int] | None = None,
+    called_off: Collection[str] = (),
 ) -> int:
     """Liquida apostas pendentes de dias já encerrados. Devolve quantas mudaram."""
     changed = 0
@@ -278,7 +296,7 @@ def settle_bets(
             return 0
         players, teams = index_by_day(player_history, "player_id"), index_by_day(team_games, "team")
         for bet in pending:
-            result = resolve(bet, players, teams, aliases)
+            result = resolve(bet, players, teams, aliases, called_off)
             if result is None:
                 continue  # jogo ainda não está no banco
             status, value = result

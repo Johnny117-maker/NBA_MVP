@@ -258,6 +258,13 @@ def test_bet_tracker_pela_api(client):
     created = client.post("/api/bets", json={"card_id": card["id"], "kind": "apostado", "stake": 10})
     assert created.status_code == 201
     bet_id = created.json()["id"]
+    again = {"card_id": card["id"], "kind": "apostado", "stake": 10}
+    refused = client.post("/api/bets", json=again)
+    assert refused.status_code == 409 and "já está registrado" in refused.json()["detail"]
+    for body in (again | {"repeat": True}, again | {"kind": "simulado"}):  # confirmada, ou de outro tipo
+        extra = client.post("/api/bets", json=body)
+        assert extra.status_code == 201
+        client.delete(f"/api/bets/{extra.json()['id']}")
     bets = client.get("/api/bets").json()
     assert bets[0]["odds"] == 1.95 and bets[0]["status"] == "pendente"
     assert client.patch(f"/api/bets/{bet_id}", json={"closing_odds": 1.85}).status_code == 200

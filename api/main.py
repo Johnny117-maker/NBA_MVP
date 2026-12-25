@@ -41,7 +41,7 @@ from src.betting.odds_feed import fetch_game_odds, fetch_prop_odds
 from src.betting.parlay import Leg, analyze_parlay
 from src.betting.team_ratings import team_summary
 from src.live_providers import FeedClient, ProviderError
-from src.live_store import connect_state, get_state, set_state
+from src.live_store import called_off_games, connect_state, get_state, set_state
 from src.logging_setup import configure_logging
 from src.ml import inference, tracking
 from src.provider_settings import load_api_keys
@@ -591,12 +591,13 @@ def _settle_finished() -> int:
     Só no botão "liquidar" (POST /api/bets/settle); a tarefa diária faz o mesmo. GETs não gravam resultados.
     """
     context = service.load_context(db_path())
-    args = (context["history"], context["team_table"], service.today_et().isoformat())
+    today = service.today_et().isoformat()
+    args = (context["history"], context["team_table"], today, context["player_aliases"])
+    called_off = called_off_games(db_path(), today)
     memory = tracking.predictions_path(tracker_path())
-    aliases = context["player_aliases"]
     if memory.exists():
-        tracking.settle_predictions(memory, *args, aliases)
-    return tracker.settle_bets(tracker_path(), *args, aliases)
+        tracking.settle_predictions(memory, *args, called_off)
+    return tracker.settle_bets(tracker_path(), *args, called_off)
 
 
 @app.get("/api/bets")
@@ -613,18 +614,19 @@ def add_bet(body: BetIn) -> dict:
     if body.kind == "apostado" and odds is None:
         raise HTTPException(422, "Informe a odd obtida: este palpite não tem odd real consultada.")
     ev = expected_value(card["probability"], odds, card.get("push_probability") or 0.0) if odds else None
-    try:
-        bet_id = tracker.add_bet(
-            tracker_path(),
-            _bet_from_card(card)
-            | {
-                "kind": body.kind,
-                "odds": odds,
-                "bookmaker": body.bookmaker or card.get("bookmaker"),
-                "expected_value": ev,
-                "stake": body.stake,
-            },
+    bet = _bet_from_card(card) | {
+        "kind": body.kind,
+        "odds": odds,
+        "bookmaker": body.bookmaker or card.get("bookmaker"),
+        "expected_value": ev,
+        "stake": body.stake,
+    }
+    if not body.repeat and tracker.is_registered(tracker_path(), bet):
+        raise HTTPException(
+            409, "Este palpite já está registrado com esse tipo. Registre de novo só se for outra aposta."
         )
+    try:
+        bet_id = tracker.add_bet(tracker_path(), bet)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     return {"id": bet_id}

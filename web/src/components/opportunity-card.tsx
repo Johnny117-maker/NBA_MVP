@@ -25,6 +25,8 @@ function RegisterBet({ card, onDone }: { card: Card; onDone: () => void }) {
   const [odds, setOdds] = useState(card.odds ? String(card.odds) : "");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Tipo que a API recusou por já estar registrado: o próximo clique confirma a repetição.
+  const [repeatedKind, setRepeatedKind] = useState<string | null>(null);
   const submit = async () => {
     setSaving(true);
     setError(null);
@@ -34,10 +36,12 @@ function RegisterBet({ card, onDone }: { card: Card; onDone: () => void }) {
         kind,
         stake: Number(stake.replace(",", ".")),
         odds: odds ? Number(odds.replace(",", ".")) : null,
+        repeat: repeatedKind === kind,
       });
       onDone();
     } catch (err) {
       setError((err as ApiError).message);
+      if ((err as ApiError).status === 409) setRepeatedKind(kind);
     } finally {
       setSaving(false);
     }
@@ -75,7 +79,7 @@ function RegisterBet({ card, onDone }: { card: Card; onDone: () => void }) {
       </div>
       {error && <p className="text-negative">{error}</p>}
       <button onClick={submit} disabled={saving} className="w-full rounded-md bg-primary px-2 py-1.5 font-medium text-primary-foreground disabled:opacity-60">
-        {saving ? "Salvando…" : "Registrar no Bet Tracker"}
+        {saving ? "Salvando…" : repeatedKind === kind ? "Registrar mesmo assim" : "Registrar no Bet Tracker"}
       </button>
     </div>
   );

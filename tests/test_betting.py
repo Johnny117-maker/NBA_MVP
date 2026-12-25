@@ -746,6 +746,61 @@ def test_cache_do_contexto_resiste_a_limpeza_concorrente(tmp_path, monkeypatch):
     assert service.load_context(tmp_path / "nba.db")["history"].empty
 
 
+@pytest.mark.parametrize(
+    ("market", "side", "line", "team", "expected"),
+    [
+        ("moneyline", "win", None, "AAA", ("ganha", 10.0)),
+        ("moneyline", "win", None, "BBB", ("perdida", -10.0)),
+        ("spread", "cover", -9.5, "AAA", ("ganha", 10.0)),
+        ("spread", "cover", -10.0, "AAA", ("devolvida", 10.0)),
+        ("spread", "cover", -10.5, "AAA", ("perdida", 10.0)),
+        ("spread", "cover", 10.5, "BBB", ("ganha", -10.0)),
+        ("spread", "cover", 9.5, "BBB", ("perdida", -10.0)),
+        ("total", "Over", 209.5, "AAA", ("ganha", 210.0)),
+        ("total", "Under", 209.5, "AAA", ("perdida", 210.0)),
+        ("total", "Under", 210.0, "AAA", ("devolvida", 210.0)),
+    ],
+)
+def test_liquidacao_de_vencedor_handicap_e_total(market, side, line, team, expected):
+    day = pd.Timestamp("2026-12-12")
+    scores = [("AAA", 110, 100), ("BBB", 100, 110)]
+    rows = [dict(team=t, game_date=day, pts=pts, opp_pts=opp) for t, pts, opp in scores]
+    teams = tracker.index_by_day(pd.DataFrame(rows), "team")
+    bet = dict(bet_type="game", game_date="2026-12-12", game_key="2026-12-12:AAA:BBB")
+    bet |= dict(market=market, side=side, line=line, team=team)
+    assert tracker.resolve(bet, teams, teams) == expected
+
+
+def test_jogo_adiado_anula_a_aposta_e_jogo_sem_box_score_continua_pendente(tmp_path):
+    from src.live_store import called_off_games, save_live_games
+    from src.live_types import LiveGame
+
+    db = tmp_path / "nba.db"
+    states = {"AAA": "unavailable", "CCC": "final"}
+    save_live_games(
+        db,
+        [
+            LiveGame(h, "teste", "2026-12-24", "2026-27", h, "BBB", s, "2026-12-24T00:00Z")
+            for h, s in states.items()
+        ],
+    )
+    postponed = "2026-12-24:AAA:BBB"
+    assert called_off_games(db, "2026-12-25") == set()  # espera dois dias: pode ser só atraso da fonte
+    assert called_off_games(db, "2026-12-26") == {postponed}
+    empty = pd.DataFrame(columns=["player_id", "team", "game_date"])
+    for kind, player in (("player", 1), ("game", None)):
+        bet = dict(
+            bet_type=kind, player_id=player, team="AAA", game_date="2026-12-24", market="total", line=1.5
+        )
+        assert tracker.resolve(bet | {"game_key": postponed}, empty, empty, None, {postponed}) == (
+            "anulada",
+            None,
+        )
+        assert (
+            tracker.resolve(bet | {"game_key": "2026-12-24:CCC:BBB"}, empty, empty, None, {postponed}) is None
+        )
+
+
 def test_provisional_player_id_settles_by_the_official_id_after_reconciliation(tmp_path):
     import sqlite3
 

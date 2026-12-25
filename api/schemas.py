@@ -64,6 +64,7 @@ class BetIn(BaseModel):
         default=None, gt=1, description="Odd realmente obtida; obrigatória em 'apostado' sem odd no card."
     )
     bookmaker: str | None = None
+    repeat: bool = Field(default=False, description="Confirma um segundo registro do mesmo palpite.")
 
 
 class BetPatch(BaseModel):

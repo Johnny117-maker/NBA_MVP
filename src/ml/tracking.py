@@ -13,7 +13,7 @@ import hashlib
 import json
 import os
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -109,6 +109,7 @@ def database_predictions_path(db_path: str | Path) -> Path:
 def settle_from_database(db_path: str | Path, today: str, path: str | Path | None = None) -> int:
     """Liquida a memória usando o histórico do banco principal (usado pela atualização diária)."""
     from ..betting.service import load_context
+    from ..live_store import called_off_games
 
     path = Path(path) if path else database_predictions_path(db_path)
     if not path.exists():
@@ -117,7 +118,12 @@ def settle_from_database(db_path: str | Path, today: str, path: str | Path | Non
     if context["history"].empty:
         return 0
     return settle_predictions(
-        path, context["history"], context["team_table"], today, context["player_aliases"]
+        path,
+        context["history"],
+        context["team_table"],
+        today,
+        context["player_aliases"],
+        called_off_games(db_path, today),
     )
 
 
@@ -214,6 +220,7 @@ def settle_predictions(
     team_games: pd.DataFrame,
     today: str,
     aliases: Mapping[int, int] | None = None,
+    called_off: Collection[str] = (),
 ) -> int:
     """Grava o resultado das previsões de dias encerrados que já têm box score."""
     with connect(path) as connection, connection:
@@ -228,7 +235,7 @@ def settle_predictions(
         players, teams = index_by_day(player_history, "player_id"), index_by_day(team_games, "team")
         for row in pending:
             bet = dict(row)
-            result = resolve(bet, players, teams, aliases)
+            result = resolve(bet, players, teams, aliases, called_off)
             if result is None:
                 continue  # box score ainda não chegou
             status, actual = result

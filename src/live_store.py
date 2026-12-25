@@ -233,6 +233,23 @@ def read_live_games(db_path: str | Path, day: str) -> list[LiveGame]:
         return [LiveGame.from_dict(json.loads(row[0])) for row in rows]
 
 
+def called_off_games(db_path: str | Path, today: str) -> set[str]:
+    """Jogos adiados, cancelados ou suspensos de pelo menos dois dias atrás (`game_key`).
+
+    shortcut: só vê os 7 dias que `live_games` guarda e o jogo que continua na agenda daquele dia;
+    guardar os adiamentos à parte se uma aposta ficar pendente por jogo remarcado.
+    """
+    if not state_path(db_path).exists():
+        return set()
+    with connect_state(db_path) as connection:
+        rows = connection.execute(
+            "SELECT game_key FROM live_games WHERE day <= date(?, '-2 days') "
+            "AND json_extract(payload, '$.state') = 'unavailable'",
+            (today,),
+        )
+        return {row[0] for row in rows}
+
+
 def resolve_player(
     db_path: str | Path,
     source: str,
