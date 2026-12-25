@@ -4,7 +4,9 @@ A probabilidade conjunta usa uma cópula gaussiana: cada seleção vira um event
 "variável latente acima de um corte" com a probabilidade marginal do modelo, e as
 latentes têm a correlação estimada do histórico. Seleções de jogos diferentes são
 independentes; dentro do mesmo jogo, a correlação vem dos jogos passados em comum
-e é encolhida em direção a zero quando há poucos jogos.
+e é encolhida em direção a zero quando há poucos jogos. Seleções decididas pelo mesmo
+número (margem, total, estatística do jogador) têm correlação exata, e as que não podem
+acertar juntas são recusadas.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from scipy.stats import norm
 SHRINK_GAMES = 15  # rho efetivo = rho × n / (n + 15)
 MIN_COMMON_GAMES = 8
 REDUNDANT_RHO = 0.7
+MARGIN_MARKETS = {"moneyline", "spread"}
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,7 @@ class Leg:
     player_id: int | None = None
     team: str | None = None  # sigla do time da seleção (mercados de jogo)
     label: str = ""
+    line: float | None = None  # handicap do time no spread; None no moneyline
 
 
 def leg_series(leg: Leg, player_history: pd.DataFrame, team_games: pd.DataFrame) -> pd.Series:
@@ -63,6 +67,33 @@ def _pair_correlation(a: pd.Series, b: pd.Series) -> tuple[float, int]:
     return rho * n / (n + SHRINK_GAMES), n
 
 
+def _win_zone(leg: Leg, team: str | None) -> tuple[int, float | None]:
+    """(sentido, corte): +1 acerta acima do corte, −1 abaixo. A margem é medida pelo lado de `team`."""
+    if leg.market in MARGIN_MARKETS:
+        sign = 1 if leg.team == team else -1
+        return sign, -sign * (leg.line or 0.0)
+    return -1 if leg.side == "Under" else 1, leg.line
+
+
+def _same_number(a: Leg, b: Leg) -> tuple[float, bool] | None:
+    """Correlação exata (±1) de duas seleções do mesmo jogo decididas pelo mesmo número e se as duas
+    podem acertar juntas. `None`: números diferentes, a correlação vem do histórico.
+
+    shortcut: não cruza combos com as partes (Over de pontos com Under de PRA), tratar se aparecerem.
+    """
+    if not {a.market, b.market} <= MARGIN_MARKETS and (
+        (a.market, a.player_id) != (b.market, b.player_id) or (a.market == "team_total" and a.team != b.team)
+    ):
+        return None
+    (sign_a, cut_a), (sign_b, cut_b) = _win_zone(a, a.team), _win_zone(b, a.team)
+    if sign_a == sign_b:
+        return 1.0, True
+    if cut_a is None or cut_b is None:
+        return -1.0, True
+    low, high = (cut_a, cut_b) if sign_a > 0 else (cut_b, cut_a)
+    return -1.0, math.floor(low) + 1 < high  # placar e estatística são inteiros
+
+
 def _nearest_correlation(matrix: np.ndarray) -> np.ndarray:
     """Projeta para semidefinida positiva (autovalores ≥ 1e-6) e diagonal 1."""
     values, vectors = np.linalg.eigh((matrix + matrix.T) / 2)
@@ -84,6 +115,10 @@ def correlation_matrix(
                 continue  # jogos diferentes: independentes
             rho, common = _pair_correlation(series[i], series[j])
             rho = float(np.clip(rho, -0.95, 0.95))
+            if same := _same_number(legs[i], legs[j]):
+                rho, possible = same
+                if not possible:
+                    raise ValueError(f"{legs[i].label} e {legs[j].label} não podem acertar juntas.")
             matrix[i, j] = matrix[j, i] = rho
             pairs.append({"a": legs[i].id, "b": legs[j].id, "rho": rho, "common_games": common})
     return _nearest_correlation(matrix), pairs
@@ -111,7 +146,8 @@ def _redundancies(legs: list[Leg], pairs: list[dict]) -> list[str]:
         if same_player and a.market == b.market:
             notes.append(f"{a.label} e {b.label}: mesmo jogador e mercado")
         elif abs(pair["rho"]) >= REDUNDANT_RHO:
-            notes.append(f"{a.label} e {b.label}: correlação {pair['rho']:+.2f}, quase a mesma aposta")
+            meaning = "quase a mesma aposta" if pair["rho"] > 0 else "uma quase anula a outra"
+            notes.append(f"{a.label} e {b.label}: correlação {pair['rho']:+.2f}, {meaning}")
     return notes
 
 

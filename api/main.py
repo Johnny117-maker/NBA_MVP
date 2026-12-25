@@ -567,6 +567,7 @@ def parlay(body: ParlayIn) -> dict:
             kind=c["bet_type"],
             market=c["market"],
             side=c["side"],
+            line=c["line"],
             player_id=c.get("player_id"),
             team=c.get("team"),
             label=" ".join(

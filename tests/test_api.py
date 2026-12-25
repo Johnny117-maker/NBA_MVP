@@ -285,6 +285,9 @@ def test_multipla_pela_api(client):
     assert body["potential_return"] == pytest.approx(10 * 1.95**2)
     assert len(body["selections"]) == 2
     assert client.post("/api/parlay", json={"card_ids": [cards[0]["id"]] * 2}).status_code == 422
+    both = [c["id"] for c in client.get("/api/board").json()["cards"] if c["selection"] == "Jogador 1"]
+    refused = client.post("/api/parlay", json={"card_ids": both})  # Over e Under 17,5 do mesmo jogador
+    assert refused.status_code == 422 and "não podem acertar juntas" in refused.json()["detail"]
 
 
 def test_odds_sem_chave_respondem_indisponivel(client):

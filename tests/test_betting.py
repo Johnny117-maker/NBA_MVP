@@ -354,6 +354,50 @@ def test_multipla_detecta_correlacao_e_redundancia():
     assert all({p["a"], p["b"]} != {"a", "c"} for p in result["pairs"])
 
 
+def _game_leg(id_, market, side, line=None, team="BOS", probability=0.5):
+    return Leg(id_, "G", probability, 1.9, "game", market, side, team=team, label=id_, line=line)
+
+
+def _team_games(n=31):
+    margins = np.random.default_rng(5).normal(0, 12, n).round()
+    rows = [dict(game_id=f"g{i}", team="BOS", pts=110 + m, opp_pts=110.0) for i, m in enumerate(margins)]
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        (_game_leg("BOS vence", "moneyline", "win"), _game_leg("MIA vence", "moneyline", "win", team="MIA")),
+        (
+            _game_leg("MIA vence", "moneyline", "win", team="MIA"),
+            _game_leg("BOS -4,5", "spread", "cover", -4.5),
+        ),
+        (_game_leg("Over", "total", "Over", 215.5), _game_leg("Under", "total", "Under", 215.5)),
+        (_game_leg("Over", "total", "Over", 215.0), _game_leg("Under", "total", "Under", 216.0)),
+        (
+            Leg("Over", "G", 0.5, 1.9, "player", "pts", "Over", player_id=1, line=22.5),
+            Leg("Under", "G", 0.5, 1.9, "player", "pts", "Under", player_id=1, line=20.5),
+        ),
+    ],
+)
+def test_multipla_impossivel_e_recusada(a, b):
+    for legs in ([a, b], [b, a]):
+        with pytest.raises(ValueError, match="não podem acertar juntas"):
+            analyze_parlay(legs, _history_two_players(), _team_games())
+
+
+def test_multipla_sobre_o_mesmo_numero_usa_a_chance_exata():
+    def joint(a, b):
+        return analyze_parlay([a, b], _history_two_players(), _team_games())
+
+    winner = _game_leg("BOS vence", "moneyline", "win", probability=0.6)
+    implied = joint(winner, _game_leg("BOS -4,5", "spread", "cover", -4.5))  # cobrir já inclui vencer
+    assert implied["joint_probability"] == pytest.approx(0.5, abs=0.01) and implied["redundancies"]
+    # BOS vence por 1 a 4 pontos: as duas acertam só na sobra das chances (0,6 + 0,55 − 1).
+    middle = joint(winner, _game_leg("MIA +4,5", "spread", "cover", 4.5, team="MIA", probability=0.55))
+    assert middle["joint_probability"] == pytest.approx(0.15, abs=0.01)
+
+
 def test_multipla_sem_odd_nao_inventa_retorno():
     legs = [
         Leg("a", "G1", 0.6, None, "player", "pts", "Over", player_id=1),
