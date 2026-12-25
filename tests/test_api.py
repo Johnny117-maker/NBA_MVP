@@ -496,6 +496,33 @@ def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(c
     assert [row["bets"] for row in metrics["by_market"]] == [2]
 
 
+def test_consulta_de_odds_comeca_pelo_jogo_mais_proximo(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.live_providers import ProviderError
+
+    tipoffs = {"A": "2026-12-26T03:00Z", "B": "2026-12-25T17:00Z", "C": "2026-12-26T00:30Z"}
+    games = [
+        dict(game_key=k, home=k, away="X", open_for_bets=k != "D", tipoff=t)
+        for k, t in (tipoffs | {"D": None}).items()
+    ]
+    asked = []
+
+    def props(_client, key):
+        asked.append(key)
+        if len(asked) > 2:
+            raise ProviderError("The Odds API: limite local de consultas atingido.")
+        return []
+
+    monkeypatch.setattr(main, "get_board", lambda *_args, **_kwargs: {"games": games, "cards": []})
+    monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
+    monkeypatch.setattr(main, "fetch_game_odds", lambda _client: [])
+    monkeypatch.setattr(main, "fetch_prop_odds", props)
+    errors = client.post("/api/odds/refresh").json()["errors"]
+    assert asked == ["B", "C", "A"]  # o jogo já começado (D) nem é consultado
+    assert errors == ["X @ A: The Odds API: limite local de consultas atingido."]
+
+
 def test_atualizacao_de_odds_simultanea_responde_409_sem_gastar_creditos(client, monkeypatch):
     from types import SimpleNamespace
 

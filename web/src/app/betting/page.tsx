@@ -63,6 +63,9 @@ export default function BettingPage() {
   const potentialGames = [...(data?.games ?? [])]
     .filter((g) => g.open_for_bets)
     .sort((a, b) => b.opportunities - a.opportunities || (b.best_expected_value ?? -1) - (a.best_expected_value ?? -1));
+  const gamesWithoutProps = potentialGames.filter(
+    (g) => !data?.cards.some((c) => c.game_key === g.game_key && c.bet_type === "player"),
+  );
   const avoidGames = (data?.games ?? []).filter((g) => g.avoid_reasons.length > 0);
   const players = Array.from(
     valueCards
@@ -162,6 +165,13 @@ export default function BettingPage() {
                 </p>
               </div>
             </div>
+          )}
+
+          {data.data_status.odds_available && gamesWithoutProps.length > 0 && (
+            <p className="flex items-center gap-2 rounded-lg border border-grade-moderate/40 bg-grade-moderate/10 px-3 py-2 text-sm">
+              <AlertTriangle className="size-4 shrink-0 text-grade-moderate" aria-hidden />
+              Sem odds de jogador em {gamesWithoutProps.map((g) => `${g.away} @ ${g.home}`).join(", ")}: a consulta falhou, a casa ainda não abriu ou o limite de créditos do dia acabou.
+            </p>
           )}
 
           <Section title="Estatísticas de jogadores" hint={`${playerCards.length} ${valueHint}`}>

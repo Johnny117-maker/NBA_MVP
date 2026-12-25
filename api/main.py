@@ -794,9 +794,9 @@ def _refresh_odds(keys) -> dict:
         refreshed.add("game")
     except ProviderError as error:
         errors.append(str(error))
-    for game_row in data["games"]:
-        if not game_row["open_for_bets"]:
-            continue
+    # Do jogo mais próximo ao mais distante: se os créditos do dia acabarem, falta odd só nos últimos.
+    open_games = [g for g in data["games"] if g["open_for_bets"]]
+    for game_row in sorted(open_games, key=lambda g: pd.Timestamp(g["tipoff"])):
         try:
             quotes.extend(fetch_prop_odds(client, game_row["game_key"]))
             refreshed.add(game_row["game_key"])
