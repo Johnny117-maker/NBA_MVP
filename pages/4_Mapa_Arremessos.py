@@ -5,18 +5,20 @@ from typing import cast
 import pandas as pd
 import streamlit as st
 
+from src.betting.markets import load_market_history
 from src.court_chart import (
     shot_heatmap_chart,
     shot_hexbin_chart,
     shot_points_chart,
     zone_frequency_trend_chart,
 )
+from src.nba_teams import TEAM_ABBREVIATION_TO_NAME
 from src.shot_features import (
     compare_periods,
     compare_to_league,
-    compare_to_opponent_defense,
+    defense_reference,
     filter_shots,
-    opponent_zone_defense,
+    player_matchup,
     shot_indicators,
     zone_summary,
 )
@@ -87,6 +89,50 @@ def _render_period_comparison(comparison: pd.DataFrame, label_a: str, label_b: s
     )
 
 
+def _render_matchup(matchup: dict, code: str, team_name: str) -> None:
+    """Mesma conta e mesmos números do modo Confronto do site (`player_matchup`)."""
+    free_throws = matchup["free_throws"]
+    rows = pd.DataFrame(matchup["zones"].to_dict("records") + ([free_throws] if free_throws else []))
+    rows["matchup_points"] = rows["matchup_points"].round(2) + 0.0  # sem "-0.00"
+    columns = {
+        "zone_label": "Zona",
+        "makes": "Convertidos",
+        "attempts": "Tentativas",
+        "fg_pct": "Acerto",
+        "league_fg_pct": "Acerto da liga",
+        "points_per_game": "Pontos por jogo",
+        "points_per_game_against": f"{code} cede por jogo",
+        "league_points_per_game_against": "Média da liga",
+        "rank": "Posição",
+        "matchup_points": "Efeito",
+    }
+    if matchup["total"] is not None:
+        st.metric(f"Efeito somado da defesa ({team_name})", f"{matchup['total']:+.1f} pts por jogo")
+    st.dataframe(
+        rows[list(columns)]
+        .rename(columns=columns)
+        .style.format(
+            {
+                "Acerto": "{:.1%}",
+                "Acerto da liga": "{:.1%}",
+                "Pontos por jogo": "{:.1f}",
+                f"{code} cede por jogo": "{:.1f}",
+                "Média da liga": "{:.1f}",
+                "Posição": "{:.0f}º",
+                "Efeito": "{:+.2f}",
+            },
+            na_rep="sem amostra",
+        ),
+        hide_index=True,
+        use_container_width=True,
+    )
+    st.caption(
+        f"'{code} cede' e 'Média da liga': pontos cedidos por jogo naquela zona, a todos os times. "
+        "Posição 1º = defesa que mais cede. 'Efeito': pontos por jogo que essa defesa tende a somar ou "
+        "tirar do jogador; é um ajuste pequeno, já reduzido pela amostra, e não entra na projeção."
+    )
+
+
 components.page_header(
     "Veja o jogo pela quadra.",
     "Explore onde um atleta arremessa, sua eficiência e as mudanças de perfil ao longo do tempo.",
@@ -134,6 +180,13 @@ def _league_reference(db_version: int) -> tuple[pd.DataFrame, float | None]:
     attempts = int(summary["attempts"].sum())
     mean_points = float(summary["points"].sum() / attempts) if attempts else None
     return rates, mean_points
+
+
+@st.cache_resource(show_spinner="Calculando as defesas da temporada…", max_entries=1)
+def _matchup_reference(season: str, db_version: int) -> tuple[dict, pd.DataFrame]:
+    all_shots, history = _load_zone_reference(db_version), load_market_history(DEFAULT_DB_PATH)
+    history = history.loc[history["season"].eq(season)]
+    return defense_reference(all_shots.loc[all_shots["season"].eq(season)], history), history
 
 
 @st.cache_data(show_spinner=False)
@@ -338,55 +391,16 @@ with tab_compare:
         st.caption("Compara a temporada selecionada acima com ela mesma, início × fim.")
 
     else:
-        opponent_teams = sorted(zone_reference["opponent"].dropna().unique())
-        chosen_opponent = st.selectbox("Adversário", opponent_teams)
-
-        defense = opponent_zone_defense(zone_reference)
-        compared = compare_to_opponent_defense(zone_summary(shots), defense, chosen_opponent)
-        display = compared[
-            [
-                "zone_label",
-                "attempts",
-                "fg_pct",
-                "points_per_shot",
-                "attempts_against",
-                "fg_pct_against",
-                "points_per_shot_against",
-                "diff_points_per_shot_vs_opponent",
-            ]
-        ].rename(
-            columns={
-                "zone_label": "Zona",
-                "attempts": "Tentativas do jogador",
-                "fg_pct": "FG% do jogador",
-                "points_per_shot": "Pts/tent. do jogador",
-                "attempts_against": f"Tentativas sofridas ({chosen_opponent})",
-                "fg_pct_against": f"FG% permitido ({chosen_opponent})",
-                "points_per_shot_against": f"Pts/tent. permitido ({chosen_opponent})",
-                "diff_points_per_shot_vs_opponent": "Diferença",
-            }
-        )
-        st.dataframe(
-            display.style.format(
-                {
-                    "FG% do jogador": "{:.1%}",
-                    "Pts/tent. do jogador": "{:.2f}",
-                    f"FG% permitido ({chosen_opponent})": "{:.1%}",
-                    f"Pts/tent. permitido ({chosen_opponent})": "{:.2f}",
-                    "Diferença": "{:+.2f}",
-                },
-                na_rep="sem amostra",
-            ),
-            hide_index=True,
-            use_container_width=True,
-        )
-        st.caption(
-            f"'Permitido ({chosen_opponent})' é calculado só com os arremessos de todos os "
-            "jogadores já coletados nesta base contra esse time — não é a liga inteira, a "
-            "amostra tende a melhorar conforme mais jogadores forem coletados. 'Diferença' "
-            "positiva: o jogador costuma converter mais nessa zona do que esse adversário "
-            "costuma permitir."
-        )
+        team_codes = {name: code for code, name in TEAM_ABBREVIATION_TO_NAME.items()}
+        reference, history = _matchup_reference(selected_season, db_version)
+        opponent_teams = sorted(set(reference["zones"]["defending_team"]) & set(team_codes))
+        if not opponent_teams:
+            st.info("Ainda não há arremessos suficientes contra nenhum time nesta temporada.")
+        else:
+            chosen_opponent = st.selectbox("Adversário", opponent_teams)
+            code = team_codes[chosen_opponent]
+            player_games = history.loc[history["player_id"].eq(selected_id)]
+            _render_matchup(player_matchup(shots, player_games, reference, code), code, chosen_opponent)
 
 with tab_projections:
     if not components.load_on_demand(

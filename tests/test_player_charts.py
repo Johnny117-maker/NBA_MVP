@@ -133,7 +133,7 @@ def test_zonas_do_jogador_contra_liga_e_defesa(client, monkeypatch):  # noqa: F8
     # Amostra de 4 arremessos cedidos: abaixo do mínimo padrão, a defesa fica sem posição.
     zone = client.get("/api/players/1/shots", params={"opponent": "BOS"}).json()["zones"][0]
     assert zone.get("rank") is None
-    monkeypatch.setattr(main, "MIN_ZONE_ATTEMPTS_AGAINST", 4)
+    monkeypatch.setattr("src.shot_features.MIN_DEFENSE_ATTEMPTS", 4)
     main.service._CACHE.clear()
     data = client.get("/api/players/1/shots", params={"opponent": "BOS"}).json()
     zones = {z["shot_zone_basic"]: z for z in data["zones"]}

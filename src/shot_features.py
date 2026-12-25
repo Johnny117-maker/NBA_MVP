@@ -3,6 +3,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .nba_teams import TEAM_ABBREVIATION_TO_NAME
+
 # Tradução dos SHOT_ZONE_BASIC da nba_api (seção 3.4 do planejamento).
 ZONE_LABELS_PT: dict[str, str] = {
     "Restricted Area": "Aro",
@@ -292,12 +294,11 @@ _OPPONENT_DEFENSE_COLUMNS = [
     "makes_against",
     "points_against",
     "fg_pct_against",
-    "points_per_shot_against",
 ]
 
 
 def opponent_zone_defense(shots: pd.DataFrame) -> pd.DataFrame:
-    """FG% e pontos/tentativa permitidos por zona, por time defensor (seção 9).
+    """Tentativas, pontos e FG% permitidos por zona, por time defensor (seção 9).
 
     Deriva de `player_shots.opponent` (quem defendeu cada arremesso) — vira
     uma visão calculada em vez de uma tabela nova no banco (o
@@ -320,7 +321,6 @@ def opponent_zone_defense(shots: pd.DataFrame) -> pd.DataFrame:
     )
     grouped["makes_against"] = grouped["makes_against"].astype(int)
     grouped["fg_pct_against"] = grouped["makes_against"] / grouped["attempts_against"]
-    grouped["points_per_shot_against"] = grouped["points_against"] / grouped["attempts_against"]
     grouped["zone_label"] = grouped["shot_zone_basic"].map(ZONE_LABELS_PT).fillna(
         grouped["shot_zone_basic"]
     )
@@ -331,6 +331,7 @@ def opponent_zone_defense(shots: pd.DataFrame) -> pd.DataFrame:
 # Jogos de "prior" ao comparar a defesa com a liga: com ~30 jogos por time, metades aleatórias da temporada
 # 2026-27 dão confiabilidade média de ~0,57 para pontos cedidos por jogo na zona, o que equivale a ~20 jogos.
 DEFENSE_PRIOR_GAMES = 20
+MIN_DEFENSE_ATTEMPTS = 30  # tentativas cedidas; abaixo disso a defesa fica sem posição e sem efeito
 
 
 def _shrunk_index(per_game: pd.Series, league: pd.Series | float, games: pd.Series) -> pd.Series:
@@ -367,33 +368,78 @@ def free_throws_allowed_per_game(history: pd.DataFrame) -> pd.DataFrame:
     data = history.groupby("opponent").agg(
         points_against=("ftm", "sum"), attempts_against=("fta", "sum"), games=("game_id", "nunique")
     )
-    league = data["points_against"].sum() / data["games"].sum()
+    league = data["points_against"].sum() / max(data["games"].sum(), 1)
     data["points_per_game_against"] = data["points_against"] / data["games"]
     data["league_points_per_game_against"] = league
     data["defense_index"] = _shrunk_index(data["points_per_game_against"], league, data["games"])
     return data
 
 
-def compare_to_opponent_defense(
-    player_summary: pd.DataFrame, opponent_defense: pd.DataFrame, defending_team: str
-) -> pd.DataFrame:
-    """Cruza o perfil ofensivo por zona do jogador com o que um adversário permite.
+def defense_reference(shots: pd.DataFrame, history: pd.DataFrame) -> dict:
+    """Liga e defesas de uma temporada para `player_matchup`.
 
-    `opponent_defense` é o retorno de `opponent_zone_defense` já calculado
-    para a base inteira; aqui filtra só o `defending_team` escolhido. Mesma
-    ideia de `compare_to_league`, mas usando um adversário específico como
-    referência em vez da liga inteira — responde "como esse adversário deve
-    influenciar a distribuição de arremessos?" (seção 9 do planejamento).
-    Zona sem nenhum arremesso registrado contra esse adversário fica com as
-    colunas `_against` vazias (`NaN`), não zero — significa "sem amostra
-    ainda", não "adversário impenetrável nessa zona".
+    `shots` (arremessos) e `history` (box por jogador) já vêm recortados na temporada.
     """
-    defense_rows = opponent_defense.loc[
-        opponent_defense["defending_team"] == defending_team,
-        ["shot_zone_basic", "attempts_against", "fg_pct_against", "points_per_shot_against"],
-    ]
-    merged = player_summary.merge(defense_rows, on="shot_zone_basic", how="left")
-    merged["diff_points_per_shot_vs_opponent"] = (
-        merged["points_per_shot"] - merged["points_per_shot_against"]
-    )
-    return merged
+    zones = add_points_allowed_per_game(opponent_zone_defense(shots), shots).drop(columns="zone_label")
+    zones = zones.loc[zones["attempts_against"].ge(MIN_DEFENSE_ATTEMPTS)].copy()
+    by_zone = zones.groupby("shot_zone_basic")["points_per_game_against"]
+    # 1 = defesa que mais cede pontos por jogo (a mais favorável a quem ataca).
+    zones["rank"] = by_zone.rank(ascending=False, method="min")
+    zones["teams"] = by_zone.transform("size")
+    free_throws = free_throws_allowed_per_game(history)
+    free_throws = free_throws.loc[free_throws["attempts_against"].ge(MIN_DEFENSE_ATTEMPTS)].copy()
+    free_throws["rank"] = free_throws["points_per_game_against"].rank(ascending=False, method="min")
+    free_throws["teams"] = len(free_throws)
+    return {
+        "league": league_zone_rates(shots),
+        "zones": zones,
+        "free_throws": free_throws,
+        "league_ft_pct": history["ftm"].sum() / max(history["fta"].sum(), 1),
+    }
+
+
+def _free_throw_row(games: pd.DataFrame, reference: dict, opponent: str | None) -> dict | None:
+    """Lances livres do jogador com os campos de uma zona (`fg_pct` = aproveitamento)."""
+    made, attempts = games["ftm"].sum(), games["fta"].sum()
+    if not attempts:
+        return None
+    row = {
+        "zone_label": "Lances livres",
+        "attempts": int(attempts),
+        "makes": int(made),
+        "fg_pct": made / attempts,
+        "league_fg_pct": reference["league_ft_pct"],
+        "diff_fg_pct": made / attempts - reference["league_ft_pct"],
+        "points_per_game": made / len(games),
+    }
+    if opponent in reference["free_throws"].index:
+        row |= reference["free_throws"].loc[opponent].drop("games").to_dict()
+        row["matchup_points"] = row["points_per_game"] * row["defense_index"]
+    return row
+
+
+def player_matchup(
+    shots: pd.DataFrame, games: pd.DataFrame, reference: dict, opponent: str | None = None
+) -> dict:
+    """Pontos por jogo do jogador em cada zona e nos lances livres, contra a liga e uma defesa (sigla).
+
+    `shots` e `games` (box) são os do jogador na temporada de `reference` (`defense_reference`).
+    `matchup_points`: pontos por jogo que a defesa tende a somar (ou tirar) ali; `total` é a soma.
+    """
+    team_name = TEAM_ABBREVIATION_TO_NAME.get(opponent or "")
+    zones = compare_to_league(zone_summary(shots), reference["league"])
+    zones["points_per_game"] = zones["points"] / shots["game_id"].nunique()
+    free_throws = _free_throw_row(games, reference, opponent if team_name else None)
+    points = zones["points_per_game"].sum() + (free_throws["points_per_game"] if free_throws else 0)
+    zones["points_share"] = zones["points_per_game"] / (points or 1)
+    if free_throws:
+        free_throws["points_share"] = free_throws["points_per_game"] / (points or 1)
+    total = None
+    if team_name:
+        defense = reference["zones"]
+        rows = defense.loc[defense["defending_team"].eq(team_name)].drop(columns="defending_team")
+        zones = zones.merge(rows, on="shot_zone_basic", how="left")
+        zones["matchup_points"] = zones["points_per_game"] * zones["defense_index"]
+        if zones["matchup_points"].notna().any():
+            total = float(zones["matchup_points"].sum()) + (free_throws or {}).get("matchup_points", 0)
+    return {"zones": zones, "free_throws": free_throws, "total": total}

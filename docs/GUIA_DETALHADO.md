@@ -652,9 +652,10 @@ que não faz sentido sintetizar. Cinco abas:
   bayesiana do FG% (`shrunk_fg_pct`) — protege contra amostra pequena,
   ex.: 3 de 4 não é tratado como 75% de verdade;
 - **Comparações**: duas temporadas, primeiros × últimos N jogos, ou contra
-  um adversário específico (defesa por zona derivada dos arremessos já
-  coletados, sem tabela nova no banco), com uma explicação automática em
-  linguagem natural do que mudou (`src/ui/explanations.py`);
+  um adversário específico (pontos que a defesa cede por jogo em cada zona e
+  em lances livres na temporada, mesma conta do site:
+  `shot_features.player_matchup`); entre períodos, com uma explicação
+  automática do que mudou (`src/ui/explanations.py`);
 - **Projeções**: distribuição prevista de arremessos por zona e FG%
   esperado por zona, treinados com um Ridge por zona (participação e
   eficiência) sobre os jogos de todos os jogadores já coletados — mesma

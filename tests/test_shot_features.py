@@ -5,7 +5,6 @@ from src.shot_features import (
     add_shot_value,
     compare_periods,
     compare_to_league,
-    compare_to_opponent_defense,
     filter_shots,
     league_zone_rates,
     opponent_zone_defense,
@@ -290,35 +289,3 @@ def test_opponent_zone_defense_empty_input_returns_empty_frame():
     defense = opponent_zone_defense(pd.DataFrame())
     assert defense.empty
     assert "defending_team" in defense.columns
-
-
-def test_compare_to_opponent_defense_merges_and_flags_missing_sample_as_nan():
-    player_shots = pd.DataFrame(
-        [
-            _shot(shot_zone_basic="Restricted Area", shot_made=True, game_event_id=1),
-            _shot(shot_zone_basic="Mid-Range", shot_type="2PT Field Goal", shot_made=True, game_event_id=2),
-        ]
-    )
-    player_summary = zone_summary(player_shots)
-
-    league_shots = pd.DataFrame(
-        [
-            _shot(opponent="Miami Heat", shot_zone_basic="Restricted Area", shot_made=False, game_event_id=1),
-            _shot(opponent="Miami Heat", shot_zone_basic="Restricted Area", shot_made=False, game_event_id=2),
-        ]
-    )
-    defense = opponent_zone_defense(league_shots)
-
-    compared = compare_to_opponent_defense(player_summary, defense, "Miami Heat").set_index(
-        "shot_zone_basic"
-    )
-
-    rim = compared.loc["Restricted Area"]
-    assert rim["fg_pct_against"] == 0.0
-    assert rim["diff_points_per_shot_vs_opponent"] == rim["points_per_shot"] - 0.0
-
-    # Meia distância: Miami Heat não tem nenhum arremesso registrado contra ali —
-    # sem amostra, não "impenetrável" (NaN, não zero).
-    midrange = compared.loc["Mid-Range"]
-    assert np.isnan(midrange["fg_pct_against"])
-    assert np.isnan(midrange["diff_points_per_shot_vs_opponent"])
