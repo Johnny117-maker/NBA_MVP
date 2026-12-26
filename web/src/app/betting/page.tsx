@@ -184,7 +184,7 @@ export default function BettingPage() {
                   : !data.data_status.odds_available
                   ? "Sem odds reais não há como montar indicações nem medir valor."
                   : view === "top"
-                  ? "Jogador em dúvida, sem boletim de lesões válido ou com o modelo acima de 70%, e odd consultada há mais de 2 h, ficam de fora das indicações. “Consultar odds” atualiza as cotações."
+                  ? "Jogador em dúvida ou sem boletim de lesões válido e odd consultada há mais de 2 h ficam de fora das indicações. “Consultar odds” atualiza as cotações."
                   : "As cotações de hoje não superam o erro do modelo. É o resultado mais comum, e o correto."
 }
               </EmptyState>

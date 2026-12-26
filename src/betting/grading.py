@@ -31,7 +31,8 @@ MAX_MARKET_DIVERGENCE = 0.08
 # perto da média do jogador (chance real ~40–57%). Linhas de cauda (odd ~2,5+) nunca foram testadas.
 PROP_VALIDATED_RANGE = (0.35, 0.65)
 # Acima disto o modelo de props é confiante demais nas linhas reais: em 2026-12 (n=187) disse 0,74
-# e acertou 0,60 (audit/01_CALIBRACAO_LINHAS_REAIS.md). Até 0,70 a calibração bateu.
+# e acertou 0,60 (audit/01_CALIBRACAO_LINHAS_REAIS.md). Limita a nota de valor e avisa no card; não tira
+# das indicações (decisão do dono, 2026-12-26: em 7 dias com o motor, 52/66 sem o teto, 47/66 com ele).
 MAX_PROP_PROBABILITY = 0.70
 # Rótulos de `injuries.STATUS`. "Provável" (probable) também não é confirmação.
 UNCONFIRMED_STATUSES = {"Questionável", "Improvável", "Dia a dia", "Provável", "Não classificado"}
@@ -90,15 +91,9 @@ def hard_excluded(ctx: Context, side: str, projection: float | None, line: float
     )
 
 
-def prop_excluded(
-    ctx: Context, side: str, projection: float | None, line: float | None, probability: float
-) -> bool:
-    """Indicação de jogador exige também boletim válido e modelo na faixa em que a calibração bateu."""
-    return (
-        hard_excluded(ctx, side, projection, line)
-        or not ctx.injury_bulletin_ok
-        or probability > MAX_PROP_PROBABILITY
-    )
+def prop_excluded(ctx: Context, side: str, projection: float | None, line: float | None) -> bool:
+    """Indicação de jogador exige também boletim válido."""
+    return hard_excluded(ctx, side, projection, line) or not ctx.injury_bulletin_ok
 
 
 def select_top_picks(cards: list[dict], limit: int = MAX_TOP_PICKS) -> list[dict]:

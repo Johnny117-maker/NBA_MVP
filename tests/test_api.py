@@ -135,17 +135,14 @@ def test_indicacoes_do_dia_pela_chance_de_acerto(client, monkeypatch):
     monkeypatch.setattr(service, "bulletin_usable", lambda _state: True)
     main._board_cache.clear()
     cards = client.get("/api/board").json()["cards"]
-    assert max(c["probability"] for c in cards) > service.grading.MAX_PROP_PROBABILITY
-    assert not [c for c in cards if c["top_pick"]]  # modelo acima de 70% também não
-    monkeypatch.setattr(service.grading, "MAX_PROP_PROBABILITY", 1.0)
-    main._board_cache.clear()
-    cards = client.get("/api/board").json()["cards"]
     over_1 = next(c for c in cards if c["selection"] == "Jogador 1" and c["side"] == "Over")
     over_4 = next(c for c in cards if c["selection"] == "Jogador 4")
     # Prop: média do modelo com o mercado sem margem (sem o outro lado, tira a margem típica).
     assert over_1["hit_probability"] == pytest.approx((over_1["probability"] + 0.5) / 2)
     assert over_4["hit_probability"] == pytest.approx((over_4["probability"] + 1 / 1.95 / 1.067) / 2)
     picks = [c for c in cards if c["top_pick"]]
+    # Sem teto: modelo acima de 70% entra (decisão do dono, 2026-12-26).
+    assert max(c["probability"] for c in picks) > service.grading.MAX_PROP_PROBABILITY
     # Uma linha por jogador e mercado: Over e Under do Jogador 1 nunca entram juntos.
     assert len([c for c in picks if c["selection"] == "Jogador 1"]) == 1
     assert {c["selection"] for c in picks} == {"Jogador 1", "Jogador 4"}

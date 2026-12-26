@@ -137,13 +137,12 @@ def test_regras_que_tiram_das_indicacoes_do_dia():
     assert not grading.hard_excluded(_ctx(injury_status="Provável"), "Over", 19.0, 17.5)
     assert grading.hard_excluded(_ctx(quote_age_minutes=121), "Over", 19.0, 17.5)
     assert not grading.hard_excluded(_ctx(quote_age_minutes=120), "Over", 19.0, 17.5)
-    # Só para jogador: boletim válido e modelo até 70% (acima disso ele erra para mais nas linhas reais).
+    # Só para jogador: boletim válido.
     no_bulletin = _ctx(injury_bulletin_ok=False)
-    assert grading.prop_excluded(no_bulletin, "Over", 19.0, 17.5, 0.6)
+    assert grading.prop_excluded(no_bulletin, "Over", 19.0, 17.5)
     assert not grading.hard_excluded(no_bulletin, "Over", 230.0, 220.5)  # total de jogo segue o mercado
-    assert grading.prop_excluded(_ctx(), "Over", 19.0, 17.5, 0.71)
-    assert not grading.prop_excluded(_ctx(), "Over", 19.0, 17.5, 0.70)
-    assert grading.prop_excluded(_ctx(), "Under", 19.0, 17.5, 0.6)
+    assert not grading.prop_excluded(_ctx(), "Over", 19.0, 17.5)
+    assert grading.prop_excluded(_ctx(), "Under", 19.0, 17.5)
     # EV negativo dá "Evitar aposta", mas não tira da lista: a indicação é pela chance de acerto.
     p, odds = 0.6, 1.5
     assert grading.assess(p, expected_value(p, odds), edge(p, odds), _ctx()).grade == grading.AVOID
