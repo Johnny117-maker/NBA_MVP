@@ -8,7 +8,7 @@ import requests
 
 from src import official_injuries as oi
 from src.ml import inference
-from src.ml.features import REPORT_FEATURES, build_features, report_cutoff
+from src.ml.features import REPORT_FEATURES, SHADOW_FEATURES, build_features, report_cutoff
 from tests.test_ml import _boxes
 from tests.test_ml_inference import _approved, _game, _nba_history, small_policy  # noqa: F401
 
@@ -174,6 +174,24 @@ def test_corte_uma_hora_antes_do_jogo_e_nao_enviado():
     pending = _rows(d10, 11, [("BOS", None, oi.NOT_SUBMITTED)])
     f = _features(boxes, pending)
     assert f.loc[(1010, 1)].isna().all() and f.loc[(1010, 4), "team_out_minutes_report"] == 0
+
+
+def test_boletim_nao_traz_o_futuro_nem_o_proprio_resultado():
+    boxes = _named_boxes()
+    d10 = _day(boxes, 10)
+    report = _rows(d10, 12, [("BOS", "Lima, Ana", "Out"), ("BOS", "Reis, Caio", "Questionable")])
+    columns = [*REPORT_FEATURES, *SHADOW_FEATURES]
+
+    def on_the_day(data):
+        frame, _ = build_features(data, report)
+        return frame.loc[frame["game_date"].eq(d10)].set_index(["game_id", "player_id"])[columns]
+
+    base = on_the_day(boxes)
+    assert base["new_absent_pts"].gt(0).any()  # a Ana, fora, vinha pontuando
+    changed = boxes.copy()
+    later = changed["game_date"].ge(d10) & changed["played"]
+    changed.loc[later, ["pts", "reb", "ast", "fga", "fta", "tov", "minutes"]] = 99.0
+    pd.testing.assert_frame_equal(base, on_the_day(changed))
 
 
 def test_sem_boletim_variaveis_vazias():

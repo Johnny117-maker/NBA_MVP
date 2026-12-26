@@ -59,8 +59,8 @@ que retreinar todo dia):
   banco. O `nba.db` atual só tem 2026-27 (455 jogos em 25/12/2026): todos os times começam com Elo
   1500 em outubro, sem herdar a força da temporada anterior. Refazer a medição com o banco
   atual, ou importar as temporadas anteriores, antes de citar os 67,6% como acerto do site.
-- Por isso as indicações de jogo usam só a chance do mercado sem margem; o modelo de times aparece
-  como informação.
+- Por isso a chance das indicações de jogo é a do mercado sem margem. O modelo de times só faz duas
+  coisas: tira os Unders com o total projetado acima da linha e, sem a projeção dele, o jogo não tem card.
 
 - Não há histórico de lesões e escalações para validar. Um desfalque de estrela só entra
   na previsão depois que os resultados mudam o Elo.
