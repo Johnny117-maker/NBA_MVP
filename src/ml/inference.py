@@ -35,12 +35,8 @@ from .walkforward import VALIDATION_ROWS
 GRID_PADDING = 12  # linhas de meio ponto até ~3× a média + 12
 # 2º estágio, nas linhas reais da casa: mínimo de pares liquidados e fração final das datas de teste.
 RECAL_MIN, RECAL_HOLDOUT, RECAL_MIN_DATES = 300, 0.3, 5
-SHADOW_LINE_GAP = {
-    "pts": 5,
-    "pra": 5,
-    "reb": 2,
-    "ast": 2,
-}  # sombra: calibra também nestas distâncias da linha
+# Em sombra: calibra também a esta distância da linha, para cima e para baixo (1 nos outros mercados).
+SHADOW_LINE_GAP = {"pts": 5, "pra": 5, "reb": 2, "ast": 2}
 _started: set[tuple[str, str]] = set()
 _started_lock = threading.Lock()
 
@@ -370,7 +366,7 @@ def project_day(
         if not known.empty:
             wider = [*columns, *SHADOW_FEATURES]
             shadow = _fit_policy(rows, known, wider, market, [policy["selected"]], shadow=True)
-            shadow_mean = pd.Series(shadow["mean"], index=known["player_id"].to_numpy())
+            shadow_mean = pd.Series(shadow["mean"], index=known.index)
         report["markets"][market] = {
             "model_id": model["id"],
             "version": model["version"],
@@ -395,7 +391,9 @@ def project_day(
         }
         for fitted, mask, means in fits:
             group = targets.loc[mask]
-            for player_id, team, mean in zip(group["player_id"], group["team"], means, strict=True):
+            for row, player_id, team, mean in zip(
+                group.index, group["player_id"], group["team"], means, strict=True
+            ):
                 if np.isfinite(mean):
                     # Jogador trocado ainda sem jogo pelo time novo foi projetado no time antigo.
                     key = f"{links[int(player_id)]}|{market}"
@@ -403,7 +401,7 @@ def project_day(
                         "team": team,
                         "injury_report": fitted is policy,
                     }
-                    if shadow and np.isfinite(other := shadow_mean.get(player_id, np.nan)):
+                    if shadow and np.isfinite(other := shadow_mean.get(row, np.nan)):
                         item = report["players"][key]
                         lines = np.arange(len(item["over"])) + 0.5
                         over = np.clip(shadow["over"](np.full(len(lines), other), lines), 0.001, 0.999)

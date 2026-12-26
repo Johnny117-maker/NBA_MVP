@@ -158,6 +158,9 @@ def test_sombra_e_gravada_sem_mudar_a_chance_servida(tmp_path, small_policy, mon
         over = item.pop("shadow_over")
         assert len(over) == len(item["over"]) and np.all(np.diff(over) <= 1e-9) and over != item["over"]
         assert item == plain["players"][key]
+    # Agenda com o mesmo time duas vezes no dia: a sombra não pode derrubar as projeções servidas.
+    twice = (args[0], [_game(day.isoformat())] * 2, *args[2:])
+    assert inference.project_day(boxes, *twice)["players"].keys() == plain["players"].keys()
 
 
 def test_card_grava_a_sombra_do_lado_apostado():
