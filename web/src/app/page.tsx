@@ -99,7 +99,9 @@ export default function OverviewPage() {
               </div>
             ) : (
               <p className="rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
-                {data.data.odds_available
+                {data.data.odds_available && !data.data.engine_ready
+                  ? "O motor de hoje ainda está calculando. As indicações aparecem quando ele terminar: atualize a página em alguns minutos."
+                  : data.data.odds_available
                   ? "Nenhum palpite entrou nas indicações: ficam de fora chance abaixo do empate da odd, jogador em dúvida ou sem boletim de lesões válido e odd consultada há mais de 2 h."
                   : "Sem odds reais, a plataforma não monta indicações. Veja as leituras estatísticas em "}
                 {!data.data.odds_available && (

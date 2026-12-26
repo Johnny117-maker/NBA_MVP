@@ -183,6 +183,8 @@ export default function BettingPage() {
                   ? "Veja as leituras estatísticas e as cotações para evitar mais abaixo."
                   : !data.data_status.odds_available
                   ? "Sem odds reais não há como montar indicações nem medir valor."
+                  : view === "top" && !data.data_status.engine_ready
+                  ? "O motor de hoje ainda está calculando. As indicações aparecem quando ele terminar: atualize a página em alguns minutos."
                   : view === "top"
                   ? "Ficam de fora das indicações: chance abaixo do empate da odd, jogador em dúvida ou sem boletim de lesões válido e odd consultada há mais de 2 h. “Consultar odds” atualiza as cotações."
                   : "As cotações de hoje não superam o erro do modelo. É o resultado mais comum, e o correto."

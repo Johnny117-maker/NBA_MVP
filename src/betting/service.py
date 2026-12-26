@@ -745,7 +745,8 @@ def build_board(
             }
         )
 
-    for card in grading.select_top_picks(cards):
+    # Sem o motor do dia não há indicação: o método reserva acerta só o que a casa já diz (decisão do dono).
+    for card in grading.select_top_picks(cards) if ml_state is not None else []:
         card["top_pick"] = True
     order = lambda c: (  # noqa: E731
         not c["top_pick"],

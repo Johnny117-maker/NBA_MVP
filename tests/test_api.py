@@ -134,6 +134,12 @@ def test_indicacoes_do_dia_pela_chance_de_acerto(client, monkeypatch):
     assert not [c for c in board["cards"] if c["top_pick"]]  # sem boletim válido não há indicação de jogador
     monkeypatch.setattr(service, "bulletin_usable", lambda _state: True)
     main._board_cache.clear()
+    early = client.get("/api/board").json()
+    assert not early["data_status"]["engine_ready"]
+    # Antes do motor não há indicação.
+    assert early["cards"] and not [c for c in early["cards"] if c["top_pick"]]
+    set_state(main.db_path(), f"{service.ML_STATE_PREFIX}{TODAY.isoformat()}", {"markets": {}, "players": {}})
+    main._board_cache.clear()
     cards = client.get("/api/board").json()["cards"]
     over_1 = next(c for c in cards if c["selection"] == "Jogador 1" and c["side"] == "Over")
     over_4 = next(c for c in cards if c["selection"] == "Jogador 4")
