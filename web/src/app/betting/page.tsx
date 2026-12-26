@@ -94,7 +94,7 @@ export default function BettingPage() {
       <PageHeader
         eyebrow="Betting Intelligence"
         title="Indicações do dia"
-        description="“Maior chance” são as indicações do dia: até 10 palpites com a maior chance de acerto, no máximo 1 por jogador e 3 por jogo. As notas de valor (Excelente, Boa, Moderada) medem só o EV e servem como filtro alternativo."
+        description="“Maior chance” são as indicações do dia: até 10 palpites com a maior chance de acerto, sempre acima do que a odd exige para empatar, no máximo 1 por jogador e 3 por jogo. As notas de valor (Excelente, Boa, Moderada) medem só o EV e servem como filtro alternativo."
         actions={
           <button
             onClick={refreshOdds}
@@ -184,7 +184,7 @@ export default function BettingPage() {
                   : !data.data_status.odds_available
                   ? "Sem odds reais não há como montar indicações nem medir valor."
                   : view === "top"
-                  ? "Jogador em dúvida ou sem boletim de lesões válido e odd consultada há mais de 2 h ficam de fora das indicações. “Consultar odds” atualiza as cotações."
+                  ? "Ficam de fora das indicações: chance abaixo do empate da odd, jogador em dúvida ou sem boletim de lesões válido e odd consultada há mais de 2 h. “Consultar odds” atualiza as cotações."
                   : "As cotações de hoje não superam o erro do modelo. É o resultado mais comum, e o correto."
 }
               </EmptyState>

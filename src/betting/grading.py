@@ -9,7 +9,7 @@ Princípios:
   discordar do mercado em mais de alguns p.p. indica falta de informação, não valor.
 - Confiança estatística mede a solidez da estimativa (amostra, variância, dados), não a chance de acerto.
 - A classificação descreve valor, não é a indicação do dia: as indicações ("Maior chance") saem de
-  `select_top_picks`, pela probabilidade de acerto (decisão do dono, 2026-12-25).
+  `select_top_picks`, pela probabilidade de acerto, só acima do empate (decisões do dono, 2026-12-25 e 26).
 """
 
 from __future__ import annotations
@@ -97,12 +97,18 @@ def prop_excluded(ctx: Context, side: str, projection: float | None, line: float
 
 
 def select_top_picks(cards: list[dict], limit: int = MAX_TOP_PICKS) -> list[dict]:
-    """Indicações do dia: maior `hit_probability` entre os elegíveis, uma por jogador e no máximo
-    `MAX_PICKS_PER_GAME` por jogo.
+    """Indicações do dia: maior `hit_probability` entre os elegíveis em que ela passa do acerto que empata
+    na odd (1/odd), uma por jogador e no máximo `MAX_PICKS_PER_GAME` por jogo. Pode dar menos de `limit`.
 
     Em mercados de jogo é uma por mercado, para não indicar os dois lados (ou duas linhas) dele.
     """
-    eligible = (c for c in cards if c.get("top_pick_eligible") and (c.get("odds") or 0) >= MIN_TOP_PICK_ODDS)
+    eligible = (
+        c
+        for c in cards
+        if c.get("top_pick_eligible")
+        and (c.get("odds") or 0) >= MIN_TOP_PICK_ODDS
+        and c["hit_probability"] * c["odds"] > 1
+    )
     ranked = sorted(eligible, key=lambda c: -c["hit_probability"])
     picks: list[dict] = []
     seen: set[tuple] = set()

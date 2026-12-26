@@ -149,7 +149,7 @@ def test_regras_que_tiram_das_indicacoes_do_dia():
     assert not grading.hard_excluded(_ctx(), "Over", 19.0, 17.5)
 
 
-def _pick(player_id, market, hit, eligible=True, side="Over", line=17.5, game_key="g1", odds=1.8):
+def _pick(player_id, market, hit, eligible=True, side="Over", line=17.5, game_key="g1", odds=2.1):
     return dict(
         odds=odds,
         game_key=game_key,
@@ -170,7 +170,9 @@ def test_indicacoes_uma_por_jogador_tres_por_jogo_e_no_maximo_dez():
         _pick(1, "pts", 0.60, side="Under"),
         _pick(1, "reb", 0.62),  # mesmo jogador, outro mercado
         _pick(2, "pts", 0.99, eligible=False),  # jogador fora, Under contra a projeção...
-        _pick(None, "moneyline", 0.88, game_key="g3", odds=1.12),  # favorito abaixo da odd mínima
+        _pick(None, "moneyline", 0.90, game_key="g3", odds=1.12),  # favorito abaixo da odd mínima
+        _pick(3, "pts", 0.72, game_key="g4", odds=1.36),  # maior chance, mas empata só com 73,5%
+        _pick(4, "pts", 0.50, game_key="g5", odds=2.0),  # no empate exato também não entra
         _pick(None, "total", 0.55, side="Over", game_key="g2"),
         _pick(None, "total", 0.54, side="Under", game_key="g2"),  # outro lado do mesmo jogo
     ]
