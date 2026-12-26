@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 spec = importlib.util.spec_from_file_location(
     "refresh_odds_daily", Path(__file__).resolve().parents[1] / "scripts" / "refresh_odds_daily.py"
 )
@@ -33,3 +35,16 @@ def test_nao_consulta_cedo_nem_sem_jogo_aberto():
     assert module.should_fetch(started, NOW, done=False) == "nenhum jogo aberto hoje"
     # Jogo da tarde já começou: vale o próximo ainda aberto.
     assert module.should_fetch(started + [game("2026-12-22T00:30:00Z")], NOW, done=False) is None
+
+
+def test_sem_consulta_grava_os_palpites_que_esperavam_o_motor(monkeypatch):
+    from api import main as api
+
+    board, recorded = {"cards": []}, []
+    monkeypatch.setattr(module, "read_live_games", lambda *_: [])
+    monkeypatch.setattr(module, "get_state", lambda *_: {"quotes": 1})  # odds do dia já consultadas
+    monkeypatch.setattr(api, "refresh_odds", lambda: pytest.fail("não pode gastar créditos"))
+    monkeypatch.setattr(api, "get_board", lambda refresh: board)
+    monkeypatch.setattr(api, "record_day_bets", lambda b: recorded.append(b) or {"auto_bets": 10})
+    assert module.main() == 0
+    assert recorded == [board]

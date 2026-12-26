@@ -159,6 +159,9 @@ export function DataStatusBar({ status }: { status: DataStatus }) {
     ...(status.predictions_saved
       ? []
       : [{ ok: false, label: "Previsões não gravadas", detail: "banco ocupado; nova tentativa na próxima atualização" }]),
+    ...(status.engine_ready
+      ? []
+      : [{ ok: false, label: "Motor de hoje ainda não terminou", detail: "chances provisórias; palpites só são gravados depois dele" }]),
   ];
   return (
     <div className="flex flex-wrap gap-2 text-xs">

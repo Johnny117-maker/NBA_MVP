@@ -3,6 +3,8 @@
 Roda ao fim de ATUALIZAR_DIARIO.bat. Só consulta quando o primeiro jogo ainda aberto do dia
 começa em até WINDOW_HOURS; assim a tarefa das 19:15 (17:15 ET) pega a rodada da noite.
 Montar o quadro depois da consulta grava todas as previsões em predictions.sqlite.
+Sem consulta, monta o quadro com as odds já guardadas (não gasta créditos): quem consultou antes de
+o motor do dia terminar tem os palpites gravados aqui.
 
 shortcut: jogos que começam antes da janela das 19:15 (fins de semana à tarde) ficam sem
 consulta automática; acrescentar outro horário na tarefa se fizerem falta.
@@ -58,6 +60,7 @@ def main() -> int:
     skip = should_fetch(games, now, get_state(api.db_path(), key) is not None)
     if skip:
         print(f"Odds automáticas {day}: não consultadas ({skip}).")
+        print(f"Palpites {day}: " + json.dumps(api.record_day_bets(api.get_board(refresh=True))))
         return 0
     result = api.refresh_odds()  # mesma rota do botão: trava, chave e gravação do quadro
     if result["quotes"]:

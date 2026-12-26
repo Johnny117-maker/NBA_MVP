@@ -155,6 +155,7 @@ export interface DataStatus {
   history_rows: number;
   prop_calibration: { intercept: number; slope: number; n: number; start: string; end: string } | null;
   predictions_saved: boolean;
+  engine_ready: boolean;
   min_reading_probability: number;
 }
 

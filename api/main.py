@@ -26,7 +26,14 @@ from src import store
 from src.app_paths import data_path
 from src.betting import service, tracker
 from src.betting.backtest import calibration_report, probability_backtest
-from src.betting.grading import GRADE_RANK, GRADES, MAX_PICKS_PER_GAME, MAX_TOP_PICKS, one_side_per_line
+from src.betting.grading import (
+    GRADE_RANK,
+    GRADES,
+    MAX_PICKS_PER_GAME,
+    MAX_QUOTE_AGE_MINUTES,
+    MAX_TOP_PICKS,
+    one_side_per_line,
+)
 from src.betting.markets import (
     PROP_MARKETS,
     filter_games,
@@ -42,6 +49,7 @@ from src.betting.parlay import Leg, analyze_parlay
 from src.betting.team_ratings import team_summary
 from src.live_providers import FeedClient, ProviderError
 from src.live_store import connect_state, get_state, set_state
+from src.live_types import utc_now
 from src.logging_setup import configure_logging
 from src.ml import inference, tracking
 from src.provider_settings import load_api_keys
@@ -661,10 +669,24 @@ def _record_auto_bets(board: dict) -> int:
 
 def _record_all_day_bets(board: dict) -> int:
     """Os demais palpites do dia (um lado por linha) vão para a aba Todos os palpites. Rodar depois das
-    indicações, para não repetir uma delas."""
-    cards = one_side_per_line(board["cards"])
-    bets = [_bet_from_card(c) | {"probability": c["hit_probability"]} for c in cards]
+    indicações, para não repetir uma delas. Odd vencida fica fora: a casa já não a paga."""
+    now = utc_now()
+    fresh = [
+        c
+        for c in board["cards"]
+        if (service.quote_age(c.get("quote_updated_at"), now) or 0) <= MAX_QUOTE_AGE_MINUTES
+    ]
+    bets = [_bet_from_card(c) | {"probability": c["hit_probability"]} for c in one_side_per_line(fresh)]
     return tracker.add_all_day_bets(tracker_path(), bets)
+
+
+def record_day_bets(board: dict) -> dict:
+    """Grava os palpites do dia, só com o motor do dia pronto: a 1ª gravação vale, e antes dele ela
+    travaria o dia no método reserva. Quem consultou cedo tem os palpites gravados pela rotina diária
+    (scripts/refresh_odds_daily.py), que roda logo depois do motor."""
+    if not board["data_status"]["engine_ready"]:
+        return {"auto_bets": 0, "all_day_bets": 0}
+    return {"auto_bets": _record_auto_bets(board), "all_day_bets": _record_all_day_bets(board)}
 
 
 @app.patch("/api/bets/{bet_id}")
@@ -814,6 +836,4 @@ def _refresh_odds(keys) -> dict:
     if quotes:
         tracker.save_odds_snapshot(tracker_path(), quotes)
     board = get_board(day, refresh=True)
-    auto_bets = _record_auto_bets(board) if quotes else 0
-    all_day_bets = _record_all_day_bets(board) if quotes else 0
-    return {"quotes": len(quotes), "errors": errors, "auto_bets": auto_bets, "all_day_bets": all_day_bets}
+    return {"quotes": len(quotes), "errors": errors, **record_day_bets(board)}

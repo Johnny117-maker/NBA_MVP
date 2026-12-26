@@ -316,7 +316,7 @@ def compare_sources(cards: list[dict], line: float) -> dict:
     return {"sides": sides, "pick": pick, "note": note, "risks": best["risks"]}
 
 
-def _quote_age(updated_at: str | None, now: datetime) -> float | None:
+def quote_age(updated_at: str | None, now: datetime) -> float | None:
     stamp = pd.to_datetime(updated_at, utc=True, errors="coerce")
     return None if pd.isna(stamp) else max(0.0, (now - stamp.to_pydatetime()).total_seconds() / 60)
 
@@ -623,7 +623,7 @@ def build_board(
                     history_games=int(teams.get(quote["team"], {}).get("games", 0)),
                     coefficient_of_variation=0.3,
                     injury_bulletin_ok=bulletin_ok,
-                    quote_age_minutes=_quote_age(quote.get("updated_at"), now),
+                    quote_age_minutes=quote_age(quote.get("updated_at"), now),
                     line_moved=bool(movements.get(_movement_key(quote), {}).get("moved")),
                     back_to_back=rest.get(quote["team"]) == 1,
                 )
@@ -673,7 +673,7 @@ def build_board(
                         market_quotes = [q for q in by_name[name_key] if q["market"] == market]
                         for quote in _best_quotes(market_quotes, ("market",)):
                             mv_key = _movement_key(quote)
-                            ctx.quote_age_minutes = _quote_age(quote.get("updated_at"), now)
+                            ctx.quote_age_minutes = quote_age(quote.get("updated_at"), now)
                             ctx.line_moved = bool(movements.get(mv_key, {}).get("moved"))
                             card = _player_card(
                                 game,
@@ -784,6 +784,7 @@ def build_board(
             "history_rows": int(len(history)),
             "prop_calibration": calibration,
             "predictions_saved": predictions_saved,
+            "engine_ready": ml_state is not None,  # False = quadro montado com o método reserva
             "min_reading_probability": MIN_READING_PROBABILITY,
         },
     }

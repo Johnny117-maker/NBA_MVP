@@ -467,9 +467,14 @@ def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(c
     )
     board = {
         "games": [],
+        "data_status": {"engine_ready": False},
         "cards": [
             card,
             card | {"selection": "Sem odd", "odds": None},
+            # Gravação que ficou para depois: odd de mais de 2 h já não existe na casa.
+            card
+            | {"selection": "Odd vencida", "top_pick": False, "line": 30.5}
+            | {"quote_updated_at": "2020-01-01T00:00:00Z"},
             # Classificação por valor não decide mais: só as indicações "Maior chance" entram.
             card | {"selection": "Boa fora das indicações", "top_pick": False, "line": 22.5},
             card
@@ -480,6 +485,10 @@ def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(c
     monkeypatch.setattr(main, "get_board", lambda *_args, **_kwargs: board)
     monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
     monkeypatch.setattr(main, "fetch_game_odds", lambda _client: quotes)
+    early = client.post("/api/odds/refresh").json()
+    assert (early["auto_bets"], early["all_day_bets"]) == (0, 0)  # motor do dia ainda calculando
+    assert client.get("/api/bets", params={"kind": "automatico"}).json() == []
+    board["data_status"]["engine_ready"] = True
     first = client.post("/api/odds/refresh").json()
     assert (first["auto_bets"], first["all_day_bets"]) == (2, 1)  # o resto do dia vai para Todos os palpites
     second = client.post("/api/odds/refresh").json()
@@ -514,7 +523,8 @@ def test_consulta_de_odds_comeca_pelo_jogo_mais_proximo(client, monkeypatch):
             raise ProviderError("The Odds API: limite local de consultas atingido.")
         return []
 
-    monkeypatch.setattr(main, "get_board", lambda *_args, **_kwargs: {"games": games, "cards": []})
+    board = {"games": games, "cards": [], "data_status": {"engine_ready": True}}
+    monkeypatch.setattr(main, "get_board", lambda *_args, **_kwargs: board)
     monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
     monkeypatch.setattr(main, "fetch_game_odds", lambda _client: [])
     monkeypatch.setattr(main, "fetch_prop_odds", props)

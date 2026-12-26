@@ -86,7 +86,7 @@ export default function TrackerPage() {
       <PageHeader
         eyebrow="Bet Tracker"
         title="Histórico de palpites"
-        description="Apostas reais, simuladas, não apostadas e automáticas ficam separadas. Automáticas: as indicações “Maior chance” do dia (até 10, no máximo 1 por jogador e 3 por jogo, pela chance de acerto, não pela nota de valor) com odd real, gravadas na consulta de odds com 1 unidade. Todos os palpites: os demais palpites do dia com odd real (um lado por linha, o de maior chance, menos o Under com a projeção acima da linha), gravados junto e medidos à parte. A liquidação usa o box score oficial e roda na atualização diária ou neste botão."
+        description="Apostas reais, simuladas, não apostadas e automáticas ficam separadas. Automáticas: as indicações “Maior chance” do dia (até 10, no máximo 1 por jogador e 3 por jogo, pela chance de acerto, não pela nota de valor) com odd real, gravadas com 1 unidade na consulta de odds ou, se ela veio antes, quando o motor do dia termina. Todos os palpites: os demais palpites do dia com odd real (um lado por linha, o de maior chance, menos o Under com a projeção acima da linha), gravados junto e medidos à parte. A liquidação usa o box score oficial e roda na atualização diária ou neste botão."
         actions={<button onClick={settle} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-sm hover:bg-accent"><CheckCheck className="size-4" aria-hidden /> Liquidar encerrados</button>}
       />
       {message && <p className="rounded-lg border border-border bg-card px-3 py-2 text-sm">{message}</p>}

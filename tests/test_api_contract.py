@@ -48,7 +48,7 @@ HEAD_TO_HEAD = {"date", "season", "home", "pts", "opp_pts", "win"}
 # web/src/lib/api.ts — DataStatus e Board
 DATA_STATUS = {
     "odds_available", "odds_count", "injury_bulletin_ok", "injury_updated_at", "history_last_game",
-    "history_rows", "prop_calibration", "predictions_saved", "min_reading_probability",
+    "history_rows", "prop_calibration", "predictions_saved", "engine_ready", "min_reading_probability",
 }  # fmt: skip
 PROP_CALIBRATION = {"intercept", "slope", "n", "start", "end"}
 BOARD = {"day", "generated_at", "games", "cards", "readings", "line_alerts", "data_status"}
