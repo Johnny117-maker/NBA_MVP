@@ -17,6 +17,7 @@ interface Metrics {
   by_player: ({ player: string } & Group)[];
   cumulative: { kind: string; n: number; date: string; profit: number }[];
   clv: { bets: number; average: number; no_vig: { bets: number; average: number; median_minutes: number } | null } | null;
+  without_close: number;
 }
 interface Bet {
   id: number; game_date: string; matchup: string; kind: string; market: string; side: string; line: number | null;
@@ -108,9 +109,9 @@ export default function TrackerPage() {
             <StatTile label="Taxa de acerto" value={pct(g.win_rate)} detail={`${g.wins}/${g.settled} liquidadas`} />
             <StatTile label="EV médio na entrada" value={signedPct(g.avg_expected_value)} detail={`odd média ${num(g.avg_odds, 2)}`} />
             {m.clv?.no_vig ? (
-              <StatTile label="CLV sem margem" value={signedPct(m.clv.no_vig.average)} tone={m.clv.no_vig.average >= 0 ? "positive" : "negative"} detail={`${m.clv.no_vig.bets} apostas; última odd ${num(m.clv.no_vig.median_minutes / 60, 1)} h antes do jogo (mediana)`} />
+              <StatTile label="CLV sem margem" value={signedPct(m.clv.no_vig.average)} tone={m.clv.no_vig.average >= 0 ? "positive" : "negative"} detail={`${m.clv.no_vig.bets} apostas, odd de ${num(m.clv.no_vig.median_minutes, 0)} min antes do jogo; ${m.without_close} sem cotação na última hora`} />
             ) : (
-              <StatTile label="CLV" value={m.clv ? signedPct(m.clv.average) : "—"} detail={m.clv ? `${m.clv.bets} com odd de fechamento, com a margem da casa` : "sem cotação depois da aposta"} />
+              <StatTile label="CLV" value={m.clv ? signedPct(m.clv.average) : "—"} detail={m.clv ? `${m.clv.bets} com odd de fechamento, com a margem da casa` : m.without_close ? `${m.without_close} apostas sem cotação na última hora antes do jogo` : "nenhuma aposta encerrada"} />
             )}
           </div>
         ) : (

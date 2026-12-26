@@ -699,6 +699,8 @@ def test_fechamento_automatico_usa_a_ultima_cotacao_antes_do_jogo(tmp_path, monk
     no_vig = tracker.metrics(bets)["clv"]["no_vig"]
     assert no_vig["bets"] == 2 and no_vig["median_minutes"] == 30
     assert no_vig["average"] == pytest.approx((2 * fair_prop + 2 * fair_spread) / 2 - 1)
+    early = tracker.metrics(bets.assign(closing_minutes=329, status="perdida"))  # 5 h antes não é fechamento
+    assert early["clv"] is None and early["without_close"] == len(bets)
     tracker.update_bet(path, int(bets["id"][0]), closing_odds=1.7)  # a digitada à mão vale e fica
     assert tracker.fill_closing_odds(path, {game: "2026-12-25T18:00Z"}) == 0
     manual = tracker.list_bets(path).iloc[0]

@@ -96,7 +96,7 @@ BET = {
 GROUP = {
     "bets", "settled", "wins", "win_rate", "staked", "profit", "roi", "avg_odds", "avg_expected_value",
 }  # fmt: skip
-METRICS = {"by_kind", "by_market", "by_odds_band", "by_player", "cumulative", "clv"}
+METRICS = {"by_kind", "by_market", "by_odds_band", "by_player", "cumulative", "clv", "without_close"}
 CUMULATIVE = {"kind", "n", "date", "profit"}
 CLV = {"bets", "average", "no_vig"}
 # web/src/app/multiplas/page.tsx — ParlayResult

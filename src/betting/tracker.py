@@ -398,6 +398,9 @@ def _group_metrics(rows: pd.DataFrame) -> dict:
     }
 
 
+CLOSE_MINUTES = 60  # a última cotação só conta como fechamento na última hora antes do jogo
+
+
 def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
     """Métricas por tipo de registro, mercado, faixa de odd, jogador e evolução do lucro.
 
@@ -412,6 +415,7 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
             "by_player": [],
             "cumulative": [],
             "clv": None,
+            "without_close": 0,
         }
     data = bets.copy()
     by_kind = {kind: _group_metrics(rows) for kind, rows in data.groupby("kind")}
@@ -439,8 +443,11 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
             {"kind": kind, "n": i + 1, "date": d, "profit": float(v)}
             for i, (d, v) in enumerate(zip(rows["game_date"], running, strict=True))
         )
-    # CLV: quanto a odd pega superou a de fechamento (odd / fechamento − 1).
-    with_close = data.loc[data["closing_odds"].notna() & data["odds"].notna()]
+    # CLV: quanto a odd pega superou a de fechamento (odd / fechamento − 1). Cotação de horas antes não é
+    # fechamento: quase sempre é a própria odd da aposta, e o CLV mediria só a margem da casa.
+    usable = data["odds"].notna() & ~data["closing_minutes"].gt(CLOSE_MINUTES)  # digitada à mão: sem minutos
+    with_close = data.loc[usable & data["closing_odds"].notna()]
+    without_close = data["odds"].notna() & data["status"].ne("pendente") & ~data.index.isin(with_close.index)
     clv: dict[str, Any] | None = (
         {
             "bets": int(len(with_close)),
@@ -451,7 +458,7 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
     )
     # Sem margem: retorno esperado da odd pega se a chance real for a do fechamento. É a medida que vale:
     # a de cima já nasce perto de zero mesmo quando a aposta só paga a margem da casa.
-    fair = data.loc[data["closing_fair"].notna() & data["odds"].notna()]
+    fair = data.loc[usable & data["closing_fair"].notna()]
     if clv is not None:
         clv["no_vig"] = (
             {
@@ -469,6 +476,7 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
         "by_player": by_player,
         "cumulative": cumulative,
         "clv": clv,
+        "without_close": int(without_close.sum()),
     }
 
 
