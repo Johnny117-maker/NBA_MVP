@@ -96,6 +96,10 @@ def paired_log_loss(
 ) -> dict:
     """Log loss do candidato menos o da referência linha a linha, com IC 95% por jogo (negativo: melhor)."""
     diff = cal.row_log_loss(candidate, outcome) - cal.row_log_loss(reference, outcome)
+    if not np.isfinite(
+        diff
+    ).all():  # linha sem par: o bootstrap a ignoraria e daria um intervalo da parte boa
+        return {"difference": np.nan, "ci95": [np.nan, np.nan]}
     return {"difference": float(diff.mean()), "ci95": cluster_bootstrap(diff, games)}
 
 

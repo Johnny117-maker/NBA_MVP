@@ -2,7 +2,8 @@
 
 Uso: python scripts/ml_train.py [--markets pts reb] [--learners ridge xgboost] [--no-download] [--explorar]
 `--explorar`: testa a ideia só em jogos que outras tentativas já viram; fica registrada, não gasta a janela
-reservada e não promove. Sem ela, a rodada usa os jogos novos, e eles deixam de ser prova para a próxima.
+reservada, não promove e grava em report_explorar.json, fora da tela. Sem ela, a rodada usa os jogos novos,
+que deixam de ser prova para a próxima em todos os mercados; por isso só começa quando eles bastam.
 Gera data/ml/report.json e data/ml/test_predictions.parquet e grava o experimento no registro.
 """
 
@@ -26,7 +27,7 @@ from src.ml.dataset import (  # noqa: E402
 )
 from src.ml.features import build_features, production_features  # noqa: E402
 from src.ml.models import LEARNERS  # noqa: E402
-from src.ml.registry import production_model, register_experiment, seen_until  # noqa: E402
+from src.ml.registry import GATES, production_model, register_experiment, seen_until  # noqa: E402
 from src.ml.walkforward import MARKETS, default_folds, run_market  # noqa: E402
 from src.store import DEFAULT_DB_PATH  # noqa: E402
 
@@ -48,8 +49,19 @@ def main() -> None:
     features = production_features(features)
     out_dir = ml_dir()
     registry_path = out_dir / "registry.sqlite"
+    seen = seen_until(registry_path)
+    fresh = frame.loc[frame["game_date"].gt(seen)]
+    games, per_market = fresh["game_id"].nunique(), min(fresh[f"cur_ok_{m}"].sum() for m in args.markets)
     if args.explorar:
-        frame = frame.loc[frame["game_date"].le(seen_until(registry_path))]
+        frame = frame.loc[frame["game_date"].le(seen)]
+    elif set(args.learners) != set(LEARNERS):
+        parser.error("O site usa todos os algoritmos: com --learners, rode também com --explorar.")
+    elif games < GATES["min_reserved_games"] or per_market < GATES["min_reserved_rows"]:
+        parser.error(
+            f"Só {games} jogos e {per_market} previsões depois de {seen}: rodar agora gastaria essa prova "
+            f"sem poder promover (mínimo {GATES['min_reserved_games']} e {GATES['min_reserved_rows']}). "
+            "Use --explorar."
+        )
     folds = default_folds(frame["game_date"].max())
     out_dir.mkdir(parents=True, exist_ok=True)
     reports, rows, current = [], [], []
@@ -71,7 +83,8 @@ def main() -> None:
     import pandas as pd
 
     predictions = pd.concat(rows, ignore_index=True)
-    predictions.to_parquet(out_dir / "test_predictions.parquet", index=False)
+    suffix = "_explorar" if args.explorar else ""  # a tela mostra só as rodadas que valem
+    predictions.to_parquet(out_dir / f"test_predictions{suffix}.parquet", index=False)
     payload = {
         "created_at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"),
         "data": {
@@ -90,7 +103,7 @@ def main() -> None:
         "learners": args.learners,
         "seconds": round(time.time() - started),
     }
-    (out_dir / "report.json").write_text(json.dumps(payload, default=float), encoding="utf-8")
+    (out_dir / f"report{suffix}.json").write_text(json.dumps(payload, default=float), encoding="utf-8")
     experiment = register_experiment(
         registry_path, payload, predictions, pd.concat(current, ignore_index=True) if current else None
     )

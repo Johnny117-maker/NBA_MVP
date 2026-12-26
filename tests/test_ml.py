@@ -187,8 +187,10 @@ def test_promocao_exige_ganhar_da_melhor_referencia():
     # Vence o método atual com folga, mas empata com o modelo que já está no ar.
     tie = registry.evaluate_market(report, rows, ["pts_mean10"], production=rows)
     assert tie["against_best"]["reference"] == "producao" and not tie["checks"]["log_loss"]
-    # Produção sem previsão para parte das linhas: não dá para comparar, não promove.
-    partial = registry.evaluate_market(report, rows, ["pts_mean10"], production=rows.iloc[1:])
+    # Produção pior, mas sem previsão para parte das linhas: não dá para comparar, não promove.
+    older = rows.assign(p_selected=rows["p_constante"])
+    assert registry.evaluate_market(report, rows, ["pts_mean10"], production=older)["approved"]
+    partial = registry.evaluate_market(report, rows, ["pts_mean10"], production=older.iloc[3000:])
     assert not partial["checks"]["log_loss"] and not partial["approved"]
 
 
