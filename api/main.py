@@ -44,7 +44,7 @@ from src.betting.markets import (
     side_probabilities,
 )
 from src.betting.odds import expected_value
-from src.betting.odds_feed import fetch_game_odds, fetch_prop_odds
+from src.betting.odds_feed import SGO_STATS, fetch_game_odds, fetch_prop_odds, fetch_sgo_props
 from src.betting.parlay import Leg, analyze_parlay
 from src.betting.props_panel import allowed_by_team, highlights, main_quote, panel_rows
 from src.betting.team_ratings import team_summary
@@ -719,6 +719,7 @@ def _record_all_day_bets(board: dict) -> int:
         c
         for c in board["cards"]
         if (service.quote_age(c.get("quote_updated_at"), now) or 0) <= MAX_QUOTE_AGE_MINUTES
+        and c["market"] not in SGO_STATS
     ]
     bets = [_bet_from_card(c) | {"probability": c["hit_probability"]} for c in one_side_per_line(fresh)]
     return tracker.add_all_day_bets(tracker_path(), bets)
@@ -828,7 +829,7 @@ def _latest_player_training(path: Path) -> dict | None:
 # ---------------------------------------------------------------- odds
 @app.post("/api/odds/refresh")
 def refresh_odds() -> dict:
-    """Consulta odds reais (gasta créditos da The Odds API) e recalcula o quadro."""
+    """Consulta odds reais (gasta créditos da The Odds API e, com chave, da SportsGameOdds) e recalcula."""
     keys = load_api_keys()
     if not keys.odds:
         raise HTTPException(
@@ -849,7 +850,8 @@ def _refresh_odds(keys) -> dict:
     data = get_board(day)
     quotes: list[dict] = []
     errors: list[str] = []
-    refreshed: set[str] = set()  # "game" (odds dos jogos) e game_key de cada consulta de props que deu certo
+    # "game" (odds dos jogos) e, por jogo, cada fonte de props que deu certo
+    refreshed: set[str] = set()
     try:
         quotes.extend(q for q in fetch_game_odds(client) if q["game_key"].startswith(day.isoformat()))
         refreshed.add("game")
@@ -863,14 +865,24 @@ def _refresh_odds(keys) -> dict:
             refreshed.add(game_row["game_key"])
         except ProviderError as error:
             errors.append(f"{game_row['away']} @ {game_row['home']}: {error}")
+    extra: list[dict] = []
+    if keys.sportsgameodds and open_games:
+        try:
+            extra = fetch_sgo_props(client, open_games)
+            refreshed.update("sgo:" + g["game_key"] for g in open_games)
+        except ProviderError as error:
+            errors.append(str(error))
+    quotes.extend(extra)
+
+    def part(quote: dict) -> str:
+        if quote["kind"] == "game":
+            return "game"
+        return ("sgo:" if quote["market"] in SGO_STATS else "") + quote["game_key"]
+
     if refreshed:
         # Consulta que falhou não apaga o que já havia: as cotações antigas desse trecho ficam.
         key = f"odds_board:{day.isoformat()}"
-        kept = [
-            q
-            for q in get_state(db_path(), key, []) or []
-            if ("game" if q["kind"] == "game" else q["game_key"]) not in refreshed
-        ]
+        kept = [q for q in get_state(db_path(), key, []) or [] if part(q) not in refreshed]
         set_state(db_path(), key, kept + quotes)
         with connect_state(db_path()) as connection:  # ~1 MB por dia; o histórico fica em odds_snapshots
             connection.execute(
@@ -880,4 +892,4 @@ def _refresh_odds(keys) -> dict:
     if quotes:
         tracker.save_odds_snapshot(tracker_path(), quotes)
     board = get_board(day, refresh=True)
-    return {"quotes": len(quotes), "errors": errors, **record_day_bets(board)}
+    return {"quotes": len(quotes), "sgo_quotes": len(extra), "errors": errors, **record_day_bets(board)}

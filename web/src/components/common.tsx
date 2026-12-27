@@ -157,7 +157,7 @@ export function DataStatusBar({ status }: { status: DataStatus }) {
     {
       ok: status.odds_available,
       label: status.odds_available ? `${status.odds_count} cotações reais` : "Odds indisponíveis",
-      detail: status.odds_available ? "The Odds API" : "Sem chave ou sem consulta hoje: EV não calculado",
+      detail: status.odds_available ? (status.odds_sources ?? ["The Odds API"]).join(" + ") : "Sem chave ou sem consulta hoje: EV não calculado",
     },
     {
       ok: status.injury_bulletin_ok,

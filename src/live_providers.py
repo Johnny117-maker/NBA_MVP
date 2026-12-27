@@ -36,12 +36,15 @@ class ApiKeys:
     balldontlie: str = field(default="", repr=False)
     odds: str = field(default="", repr=False)
     bdl_plan: str = "free"
+    sportsgameodds: str = field(default="", repr=False)
 
 
 # The Odds API: uma consulta completa custa 3 (jogos) + 3 por jogo (PTS, REB, AST). 48 cobre o dia
 # mais cheio da NBA (15 jogos); o teto mensal protege o plano gratuito (500 créditos).
 ODDS_DAILY_CREDITS = 48
 ODDS_MONTHLY_CREDITS = 450
+# SportsGameOdds grátis: 2.500 jogos devolvidos por mês. O resto fica para o Painel Props, na mesma chave.
+SGO_MONTHLY_GAMES = 1500
 
 
 class FeedClient:
@@ -74,19 +77,15 @@ class FeedClient:
                     else json.loads(cached)
                 )
         now = utc_now()
-        if provider in {"API-Sports", "balldontlie", "The Odds API"}:
-            costs = (
-                {now.date().isoformat(): (1, 95)}
-                if provider == "API-Sports"
-                else {now.strftime("%Y-%m-%dT%H:%M"): (1, 5)}
-                if provider == "balldontlie"
-                else {
-                    now.date().isoformat(): (cost, ODDS_DAILY_CREDITS),
-                    now.strftime("%Y-%m"): (cost, ODDS_MONTHLY_CREDITS),
-                }
-            )
-            if not reserve_usage(self.db_path, provider + ":" + auth_hash, costs):
-                raise ProviderError(f"{provider}: limite local de consultas atingido.")
+        today, month = now.date().isoformat(), now.strftime("%Y-%m")
+        costs = {
+            "API-Sports": {today: (1, 95)},
+            "balldontlie": {now.strftime("%Y-%m-%dT%H:%M"): (1, 5)},
+            "The Odds API": {today: (cost, ODDS_DAILY_CREDITS), month: (cost, ODDS_MONTHLY_CREDITS)},
+            "SportsGameOdds": {month: (cost, SGO_MONTHLY_GAMES)},
+        }.get(provider)
+        if costs and not reserve_usage(self.db_path, provider + ":" + auth_hash, costs):
+            raise ProviderError(f"{provider}: limite local de consultas atingido.")
 
         def fetch() -> requests.Response:
             reply = requests.get(

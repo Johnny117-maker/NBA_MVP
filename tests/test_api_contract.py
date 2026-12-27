@@ -4,12 +4,11 @@ As chaves são copiadas à mão dos tipos em web/src (não há parser de TS). Ao
 payload aqui, atualize o conjunto correspondente. Campos opcionais do TS (`campo?:`) ficam de fora.
 """
 
-from types import SimpleNamespace
-
 import pandas as pd
 
 from api import main
 from src.betting import service, tracker
+from src.live_providers import ApiKeys
 from src.ml import tracking
 from tests.test_api import TODAY, client  # noqa: F401  (fixture: banco temporário e segredos isolados)
 
@@ -47,7 +46,8 @@ TEAM_BRIEF = {
 HEAD_TO_HEAD = {"date", "season", "home", "pts", "opp_pts", "win"}
 # web/src/lib/api.ts — DataStatus e Board
 DATA_STATUS = {
-    "odds_available", "odds_count", "injury_bulletin_ok", "injury_updated_at", "history_last_game",
+    "odds_available", "odds_count", "odds_sources", "injury_bulletin_ok", "injury_updated_at",
+    "history_last_game",
     "history_rows", "prop_calibration", "predictions_saved", "engine_ready", "min_reading_probability",
 }  # fmt: skip
 PROP_CALIBRATION = {"intercept", "slope", "n", "start", "end"}
@@ -295,7 +295,7 @@ def test_contrato_da_multipla(client):  # noqa: F811
 
 def test_contrato_da_atualizacao_de_odds(client, monkeypatch):  # noqa: F811
     # Sem rede: as consultas à The Odds API são trocadas por respostas vazias.
-    monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
+    monkeypatch.setattr(main, "load_api_keys", lambda: ApiKeys(odds="chave-de-teste"))
     monkeypatch.setattr(main, "fetch_game_odds", lambda _client: [])
     monkeypatch.setattr(main, "fetch_prop_odds", lambda _client, _key: [])
     result = client.post("/api/odds/refresh").json()

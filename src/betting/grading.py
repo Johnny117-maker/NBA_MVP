@@ -70,6 +70,9 @@ class Assessment:
 
 
 UNDER_ABOVE_PROJECTION = "Under com a projeção acima da linha: a plataforma não indica este lado"
+UNPROVEN_MARKET = (
+    "Mercado em observação: o modelo ainda não foi conferido contra linhas reais, fora das indicações"
+)
 
 
 def under_against_projection(side: str, projection: float | None, line: float | None) -> bool:

@@ -149,6 +149,7 @@ export interface GameRow {
 export interface DataStatus {
   odds_available: boolean;
   odds_count: number;
+  odds_sources: string[];
   injury_bulletin_ok: boolean;
   injury_updated_at: string | null;
   history_last_game: string | null;

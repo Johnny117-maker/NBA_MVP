@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from api import main
 from src.betting import service
+from src.live_providers import ApiKeys
 from src.live_store import save_live_games, set_state
 from src.live_types import LiveGame
 from src.store import upsert_player_games
@@ -406,8 +407,6 @@ def test_escrita_do_proprio_site_e_sem_origem_seguem_normais(client):
 
 
 def test_falha_parcial_nas_odds_nao_apaga_cotacoes_anteriores(client, monkeypatch):
-    from types import SimpleNamespace
-
     from src.live_providers import ProviderError
     from src.live_store import get_state
 
@@ -433,7 +432,7 @@ def test_falha_parcial_nas_odds_nao_apaga_cotacoes_anteriores(client, monkeypatc
     def game_odds_fail(_client):
         raise ProviderError("The Odds API: HTTP 500.")
 
-    monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
+    monkeypatch.setattr(main, "load_api_keys", lambda: ApiKeys(odds="chave-de-teste"))
     monkeypatch.setattr(main, "fetch_game_odds", game_odds_fail)
     monkeypatch.setattr(main, "fetch_prop_odds", lambda _client, _key: [new_prop])
     result = client.post("/api/odds/refresh").json()
@@ -444,9 +443,48 @@ def test_falha_parcial_nas_odds_nao_apaga_cotacoes_anteriores(client, monkeypatc
     assert get_state(main.db_path(), "odds_board:2000-01-01") is None
 
 
-def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(client, monkeypatch):
-    from types import SimpleNamespace
+def test_segunda_fonte_de_odds_completa_sem_apagar_a_primeira(client, monkeypatch):
+    from src.live_providers import ProviderError
+    from src.live_store import get_state
 
+    key = f"odds_board:{TODAY.isoformat()}"
+    pts = get_state(main.db_path(), key)
+    fresh = pd.Timestamp.now(tz="UTC").isoformat()
+    steals = pts[0] | dict(
+        market="stl", side="Over", line=0.5, odds=1.9, updated_at=fresh, selection_key="jogador1|stl|Over"
+    )
+    keys = ApiKeys(odds="chave-de-teste", sportsgameodds="outra-chave")
+    monkeypatch.setattr(main, "load_api_keys", lambda: keys)
+    monkeypatch.setattr(main, "fetch_game_odds", lambda _client: [])
+    monkeypatch.setattr(main, "fetch_prop_odds", lambda _client, _key: pts)
+    monkeypatch.setattr(main, "fetch_sgo_props", lambda _client, _games: [steals])
+    monkeypatch.setattr(
+        main, "record_day_bets", lambda board: {"all_day_bets": main._record_all_day_bets(board)}
+    )
+    result = client.post("/api/odds/refresh").json()
+    assert (result["quotes"], result["sgo_quotes"], result["errors"]) == (len(pts) + 1, 1, [])
+
+    board = client.get("/api/board").json()
+    assert board["data_status"]["odds_sources"] == ["The Odds API", "SportsGameOdds"]
+    card = next(c for c in board["cards"] if c["market"] == "stl")
+    # Mercado sem histórico contra linhas reais: aparece, mas não é indicado, bem avaliado nem gravado.
+    assert not card["top_pick_eligible"] and card["grade"] in ("Sem vantagem estatística", "Evitar aposta")
+    recorded = client.get("/api/bets", params={"kind": "todos_palpites"}).json()
+    assert {b["market"] for b in recorded} == {"pts"}
+    assert "stl" in {r["market"] for r in client.get("/api/props/panel").json()["rows"]}
+
+    def fail(*_args):
+        raise ProviderError("SportsGameOdds: HTTP 429.")
+
+    monkeypatch.setattr(main, "fetch_sgo_props", fail)  # a segunda cai: as linhas dela ficam
+    newer = [q | {"odds": 1.99} for q in pts]
+    monkeypatch.setattr(main, "fetch_prop_odds", lambda _client, _key: newer)
+    assert client.post("/api/odds/refresh").json()["errors"] == ["SportsGameOdds: HTTP 429."]
+    after = get_state(main.db_path(), key)
+    assert steals in after and [q for q in after if q["market"] == "pts"] == newer
+
+
+def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(client, monkeypatch):
     from src.live_store import get_state
 
     quotes = get_state(main.db_path(), f"odds_board:{TODAY.isoformat()}")  # cotações do cenário de teste
@@ -486,7 +524,7 @@ def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(c
         ],
     }
     monkeypatch.setattr(main, "get_board", lambda *_args, **_kwargs: board)
-    monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
+    monkeypatch.setattr(main, "load_api_keys", lambda: ApiKeys(odds="chave-de-teste"))
     monkeypatch.setattr(main, "fetch_game_odds", lambda _client: quotes)
     early = client.post("/api/odds/refresh").json()
     assert (early["auto_bets"], early["all_day_bets"]) == (0, 0)  # motor do dia ainda calculando
@@ -509,8 +547,6 @@ def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(c
 
 
 def test_consulta_de_odds_comeca_pelo_jogo_mais_proximo(client, monkeypatch):
-    from types import SimpleNamespace
-
     from src.live_providers import ProviderError
 
     tipoffs = {"A": "2026-12-26T03:00Z", "B": "2026-12-25T17:00Z", "C": "2026-12-26T00:30Z"}
@@ -528,7 +564,7 @@ def test_consulta_de_odds_comeca_pelo_jogo_mais_proximo(client, monkeypatch):
 
     board = {"games": games, "cards": [], "data_status": {"engine_ready": True}}
     monkeypatch.setattr(main, "get_board", lambda *_args, **_kwargs: board)
-    monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
+    monkeypatch.setattr(main, "load_api_keys", lambda: ApiKeys(odds="chave-de-teste"))
     monkeypatch.setattr(main, "fetch_game_odds", lambda _client: [])
     monkeypatch.setattr(main, "fetch_prop_odds", props)
     errors = client.post("/api/odds/refresh").json()["errors"]
@@ -537,12 +573,10 @@ def test_consulta_de_odds_comeca_pelo_jogo_mais_proximo(client, monkeypatch):
 
 
 def test_atualizacao_de_odds_simultanea_responde_409_sem_gastar_creditos(client, monkeypatch):
-    from types import SimpleNamespace
-
     def nao_chamar(*_args):
         raise AssertionError("não deveria consultar a The Odds API")
 
-    monkeypatch.setattr(main, "load_api_keys", lambda: SimpleNamespace(odds="chave-de-teste"))
+    monkeypatch.setattr(main, "load_api_keys", lambda: ApiKeys(odds="chave-de-teste"))
     monkeypatch.setattr(main, "fetch_game_odds", nao_chamar)
     assert main._odds_lock.acquire(blocking=False)
     try:

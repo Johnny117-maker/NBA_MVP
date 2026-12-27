@@ -38,6 +38,7 @@ real, informe a linha desejada ou consulte a The Odds API com uma chave própria
 | API-Sports/API-NBA ou RapidAPI | Opcional | Jogos e estatísticas individuais por jogo | Até 95 chamadas/dia; cache de 15 min |
 | balldontlie | Opcional | Jogos; boxscores quando o plano permitir | Até 5 chamadas/minuto; plano grátis não consulta boxscores |
 | The Odds API | Opcional | Linhas de PTS/REB/AST por evento | Consulta por botão, até 48 créditos/dia e 450/mês |
+| SportsGameOdds | Opcional | Linhas de cestas de 3, PRA, roubos e tocos | Junto da The Odds API; 1 por jogo aberto, até 1.500 jogos/mês |
 
 O monitor adapta o intervalo entre 30 segundos e cinco minutos; perto do início
 de partidas usa um minuto. O painel visual consulta o estado local a cada 30
@@ -133,7 +134,8 @@ python scripts/sync_current_season.py --watch
 Para chaves opcionais, copie `.streamlit/secrets.example.toml` para
 `.streamlit/secrets.toml`, preencha localmente e reinicie o servidor. O arquivo real
 é ignorado pelo Git. Também são aceitas as variáveis `NBA_API_SPORTS_KEY`,
-`NBA_RAPIDAPI_KEY`, `NBA_BALLDONTLIE_KEY`, `NBA_BDL_PLAN` e `NBA_ODDS_API_KEY`.
+`NBA_RAPIDAPI_KEY`, `NBA_BALLDONTLIE_KEY`, `NBA_BDL_PLAN`, `NBA_ODDS_API_KEY` e
+`NBA_SPORTSGAMEODDS_KEY`.
 Não envie suas chaves no chat. Erros de requisição omitem URLs autenticadas.
 
 `NBA_AUTO_SYNC=0` desativa o monitor automático. Os testes usam essa opção para

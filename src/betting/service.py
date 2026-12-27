@@ -36,6 +36,7 @@ from .markets import (
     side_probabilities,
 )
 from .odds import edge, expected_value, implied_probability, no_vig_probabilities
+from .odds_feed import SGO_STATS
 from .team_ratings import head_to_head, rest_days, team_game_table, team_summary
 from .tracker import fill_closing_odds, line_movements, settle_bets
 
@@ -306,6 +307,8 @@ def compare_sources(cards: list[dict], line: float) -> dict:
         note = "Nenhum lado cotado chega a 50%"
     elif grading.under_against_projection(best["side"], best["projection"], line):
         note = grading.UNDER_ABOVE_PROJECTION
+    elif best["market"] in SGO_STATS:
+        note = grading.UNPROVEN_MARKET
     elif not best["top_pick_eligible"]:
         note = (
             "Jogador fora, em dúvida ou com poucos jogos na temporada, sem boletim de lesões válido "
@@ -353,10 +356,13 @@ def _player_card(
     edge_value = edge(p, odds) if odds else None
     market_p = ((quote or {}).get("fair_probability") or implied_probability(odds)) if odds else None
     assessment = grading.assess(p, ev, edge_value, ctx, market_p, grading.PROP_VALIDATED_RANGE)
-    if grading.under_against_projection(side, mean, line):
+    against = grading.under_against_projection(side, mean, line)
+    unproven = quote is not None and market in SGO_STATS
+    if against or unproven:
         if grading.GRADE_RANK[assessment.grade] < grading.GRADE_RANK[grading.NO_EDGE]:
             assessment.grade = grading.NO_EDGE
-        assessment.reasons = [grading.UNDER_ABOVE_PROJECTION, *assessment.reasons]
+        reason = grading.UNDER_ABOVE_PROJECTION if against else grading.UNPROVEN_MARKET
+        assessment.reasons = [reason, *assessment.reasons]
     if ml and not ml.get("injury_report", True):
         assessment.risks.append("Projeção sem o boletim oficial de lesões deste jogo, ainda não publicado")
     # Chance de acerto: média do modelo com o mercado sem margem (cada um sozinho erra mais).
@@ -399,7 +405,9 @@ def _player_card(
         "expected_value": ev,
         "hit_probability": hit_p,
         **_shadow(ml, side, base, (quote or {}).get("fair_probability")),
-        "top_pick_eligible": hit_p is not None and not grading.prop_excluded(ctx, side, mean, line),
+        "top_pick_eligible": hit_p is not None
+        and not unproven
+        and not grading.prop_excluded(ctx, side, mean, line),
         "top_pick": False,
         "grade": assessment.grade,
         "confidence": assessment.confidence,
@@ -779,6 +787,10 @@ def build_board(
         "data_status": {
             "odds_available": bool(quotes),
             "odds_count": len(quotes),
+            "odds_sources": sorted(
+                {"SportsGameOdds" if q["market"] in SGO_STATS else "The Odds API" for q in quotes},
+                reverse=True,
+            ),
             "injury_bulletin_ok": bulletin_ok,
             "injury_updated_at": injury_state.get("source_updated"),
             "history_last_game": history["game_date"].max().date().isoformat() if not history.empty else None,

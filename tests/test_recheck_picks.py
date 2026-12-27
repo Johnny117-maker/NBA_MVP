@@ -15,6 +15,7 @@ def _predictions(path):
         (f"{DAY}T12:00:00+00:00", "player", 1, "pts", "Over", 15.5, 1.30, 0.72),  # alternativa
         (f"{DAY}T15:00:00+00:00", "player", 1, "pts", "Over", 20.5, 2.50, 0.50),  # cotação posterior
         (f"{DAY}T21:00:00+00:00", "player", 1, "reb", "Over", 5.5, 1.90, 0.50),  # jogo já começou
+        (f"{DAY}T12:00:00+00:00", "player", 1, "pra", "Over", 30.5, 1.90, 0.50),  # entrou depois dos cortes
         (f"{DAY}T12:00:00+00:00", "game", None, "spread", "cover", -8.5, 1.91, None),
     ]
     with closing(sqlite3.connect(path)) as connection, connection:

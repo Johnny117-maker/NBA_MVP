@@ -1,8 +1,8 @@
-"""Coleta de odds reais na The Odds API (opcional, por chave) e normalização das cotações.
+"""Coleta de odds reais na The Odds API e na SportsGameOdds (opcionais, por chave) e normalização.
 
 Nada aqui inventa preço: sem chave, sem resposta ou fora da cota local, a função levanta
-`ProviderError` e a interface mostra "odd indisponível". As cotas locais por chave
-(48 créditos/dia, 450/mês) ficam em `live_providers.FeedClient`.
+`ProviderError` e a interface mostra "odd indisponível". As cotas locais por chave ficam em
+`live_providers.FeedClient`.
 """
 
 from __future__ import annotations
@@ -12,12 +12,36 @@ import pandas as pd
 from ..daily_games import EASTERN
 from ..entity_ids import normalized_name
 from ..live_providers import FeedClient, ProviderError, team_code
+from ..live_types import utc_now
 from .markets import ODDS_API_TO_MARKET, PROP_MARKETS
 
 BASE = "https://api.the-odds-api.com/v4/sports/basketball_nba"
 GAME_MARKETS = {"h2h": "moneyline", "spreads": "spread", "totals": "total"}
 # 1 crédito por mercado por jogo: só PTS, REB e AST para cobrir todos os jogos do dia no plano gratuito.
 DEFAULT_PROP_MARKETS = ("pts", "reb", "ast")
+
+SGO_EVENTS = "https://api.sportsgameodds.com/v2/events"
+# Mercados que só a SportsGameOdds traz: lá o custo é por jogo devolvido, não por mercado. Sem histórico
+# contra linhas reais, ficam fora das indicações e dos registros automáticos; as previsões são gravadas.
+SGO_STATS = {
+    "pra": "points+rebounds+assists",
+    "stl": "steals",
+    "blk": "blocks",
+    "fg3m": "threePointersMade",
+}
+SGO_BOOKS = {
+    "draftkings": "DraftKings",
+    "fanduel": "FanDuel",
+    "betmgm": "BetMGM",
+    "caesars": "Caesars",
+    "espnbet": "ESPN Bet",
+    "bovada": "Bovada",
+    "pointsbet": "PointsBet",
+    "unibet": "Unibet",
+    "williamhill": "William Hill",
+}
+# shortcut: nomes vistos diferentes dos nossos em 26/12/2026; acrescentar quando faltar a linha de alguém.
+SGO_NAMES = {"Alexandre Sarr": "Alex Sarr", "Kevin Porter": "Kevin Porter Jr."}
 
 
 def _et_day(commence_time: str) -> str:
@@ -155,3 +179,87 @@ def fetch_prop_odds(
         ttl=600,
     )
     return parse_prop_odds(payload)
+
+
+def _decimal(american: str | None) -> float | None:
+    """Odd americana para decimal: -110 → 1,91. Válida só com módulo de 100 ou mais."""
+    try:
+        value = float(american or "")
+    except ValueError:
+        return None
+    if not abs(value) >= 100:
+        return None
+    price = round(1 + (value / 100 if value > 0 else 100 / -value), 2)
+    return price if price > 1 else None
+
+
+def parse_sgo_props(payload: dict, seen_at: str) -> list[dict]:
+    """Over e Under por casa nos `SGO_STATS`. `seen_at`: hora da consulta (a API não define a dela)."""
+    quotes = []
+    for event in payload["data"]:
+        teams = {side: event["teams"][side]["names"]["long"] for side in ("home", "away")}
+        key = _game_key(
+            {
+                "home_team": teams["home"],
+                "away_team": teams["away"],
+                "commence_time": event["status"]["startsAt"],
+            }
+        )
+        odds = event.get("odds") or {}
+        for player_id, info in (event.get("players") or {}).items():
+            player = SGO_NAMES.get(info["name"], info["name"])
+            for market, stat in SGO_STATS.items():
+                for side in ("Over", "Under"):
+                    quoted = odds.get(f"{stat}-{player_id}-game-ou-{side.lower()}") or {}
+                    for book, offer in (quoted.get("byBookmaker") or {}).items():
+                        price, line = _decimal(offer.get("odds")), offer.get("overUnder")
+                        if (
+                            price is None
+                            or line is None
+                            or not offer.get("available")
+                            or book not in SGO_BOOKS
+                        ):
+                            continue
+                        quotes.append(
+                            {
+                                "game_key": key,
+                                "kind": "player",
+                                "market": market,
+                                "player_name": player,
+                                "name_key": normalized_name(player),
+                                "side": side,
+                                "line": float(line),
+                                "odds": price,
+                                "bookmaker": SGO_BOOKS[book],
+                                "updated_at": seen_at,
+                                "selection_key": f"{normalized_name(player)}|{market}|{side}",
+                            }
+                        )
+    return quotes
+
+
+def fetch_sgo_props(client: FeedClient, games: list[dict]) -> list[dict]:
+    """Cestas de 3, PRA, roubos e tocos de todos os jogos abertos do dia, numa consulta só."""
+    last = max(pd.to_datetime(g["tipoff"], utc=True) for g in games)
+    payload = client.get(
+        "SportsGameOdds",
+        SGO_EVENTS,
+        headers={"X-Api-Key": client.keys.sportsgameodds},
+        params={
+            "leagueID": "NBA",
+            "oddsAvailable": "true",
+            "started": "false",
+            "startsBefore": (last + pd.Timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "includeOpposingOdds": "true",
+            "limit": str(len(games)),  # cada jogo devolvido gasta 1 do limite mensal
+            "oddIDs": ",".join(f"{stat}-PLAYER_ID-game-ou-over" for stat in SGO_STATS.values()),
+        },
+        cost=len(games),
+        ttl=600,
+    )
+    try:
+        quotes = parse_sgo_props(payload, utc_now().isoformat())
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ProviderError("SportsGameOdds: resposta em formato inesperado.") from None
+    keys = {g["game_key"] for g in games}
+    return [q for q in quotes if q["game_key"] in keys]

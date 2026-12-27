@@ -18,7 +18,8 @@ from tests.test_api import client  # noqa: F401  (fixture: banco temporário e s
 def _card(side: str, hit: float, projection: float, **extra) -> dict:
     eligible = not grading.under_against_projection(side, projection, 20.5)
     return {
-        "side": side, "line": 20.5, "odds": 1.9, "bookmaker": "Casa", "fair_probability": 0.5,
+        "market": "pts", "side": side, "line": 20.5, "odds": 1.9, "bookmaker": "Casa",
+        "fair_probability": 0.5,
         "hit_probability": hit, "projection": projection, "top_pick_eligible": eligible, "risks": [],
     } | extra  # fmt: skip
 
@@ -34,6 +35,8 @@ def test_lado_a_lado_segue_as_regras_do_quadro():
     assert under["pick"] == {"side": "Under", "probability": 0.55} and under["note"] is None
     out = result(_card("Over", 0.6, 22.0, top_pick_eligible=False))
     assert out["pick"] is None and "fora" in out["note"]
+    steals = result(_card("Over", 0.6, 22.0, market="stl", top_pick_eligible=False))
+    assert steals["pick"] is None and steals["note"] == grading.UNPROVEN_MARKET
     # Um lado só, com menos de 50%: não vira indicação do lado que a casa não cota.
     one = result(_card("Over", 0.4, 19.0, fair_probability=None))
     assert one["pick"] is None and set(one["sides"]) == {"Over"}

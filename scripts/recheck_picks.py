@@ -56,7 +56,9 @@ def main_lines(predictions: Path, since: str, until: str) -> tuple[pd.DataFrame,
         "p.opponent, p.market, p.side, p.line, p.odds, r.outcome, "
         "json_extract(p.features,'$.fair_probability') AS fair "
         "FROM predictions p JOIN prediction_results r ON r.prediction_id=p.id "
-        "WHERE p.odds IS NOT NULL AND r.outcome IN ('WIN','LOSS') AND p.game_date BETWEEN ? AND ?",
+        "WHERE p.odds IS NOT NULL AND r.outcome IN ('WIN','LOSS') AND p.game_date BETWEEN ? AND ? "
+        # Mercados da SportsGameOdds entraram depois de os cortes serem fixados.
+        "AND (p.bet_type='game' OR p.market IN ('pts','reb','ast'))",
         (since, until),
     )
     rows["quoted"] = pd.to_datetime(rows["created_at"], utc=True)
