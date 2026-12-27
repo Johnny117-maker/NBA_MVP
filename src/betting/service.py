@@ -788,7 +788,7 @@ def build_board(
             "odds_available": bool(quotes),
             "odds_count": len(quotes),
             "odds_sources": sorted(
-                {"SportsGameOdds" if q["market"] in SGO_STATS else "The Odds API" for q in quotes},
+                {q.get("source", "The Odds API") for q in quotes},
                 reverse=True,
             ),
             "injury_bulletin_ok": bulletin_ok,

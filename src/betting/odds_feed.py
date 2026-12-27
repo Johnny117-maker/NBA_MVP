@@ -7,6 +7,8 @@ Nada aqui inventa preço: sem chave, sem resposta ou fora da cota local, a funç
 
 from __future__ import annotations
 
+from collections.abc import Collection
+
 import pandas as pd
 
 from ..daily_games import EASTERN
@@ -29,6 +31,11 @@ SGO_STATS = {
     "blk": "blocks",
     "fg3m": "threePointersMade",
 }
+# Reserva (decisão do dono, 2026-12-27): só nos jogos em que a The Odds API falhou, em geral por crédito.
+SGO_RESERVE_STATS = {"pts": "points", "reb": "rebounds", "ast": "assists"}
+# Várias linhas por jogador só da Bovada, como a The Odds API entrega: 29 das 30 primeiras indicações
+# saíram delas. Com as de todas as casas, os registros do dia se multiplicariam.
+SGO_ALT_BOOK = "bovada"
 SGO_BOOKS = {
     "draftkings": "DraftKings",
     "fanduel": "FanDuel",
@@ -194,7 +201,7 @@ def _decimal(american: str | None) -> float | None:
 
 
 def parse_sgo_props(payload: dict, seen_at: str) -> list[dict]:
-    """Over e Under por casa nos `SGO_STATS`. `seen_at`: hora da consulta (a API não define a dela)."""
+    """Over e Under por casa. `seen_at`: hora da consulta (a API não define o que a dela significa)."""
     quotes = []
     for event in payload["data"]:
         teams = {side: event["teams"][side]["names"]["long"] for side in ("home", "away")}
@@ -208,38 +215,42 @@ def parse_sgo_props(payload: dict, seen_at: str) -> list[dict]:
         odds = event.get("odds") or {}
         for player_id, info in (event.get("players") or {}).items():
             player = SGO_NAMES.get(info["name"], info["name"])
-            for market, stat in SGO_STATS.items():
+            for market, stat in (SGO_STATS | SGO_RESERVE_STATS).items():
                 for side in ("Over", "Under"):
                     quoted = odds.get(f"{stat}-{player_id}-game-ou-{side.lower()}") or {}
-                    for book, offer in (quoted.get("byBookmaker") or {}).items():
-                        price, line = _decimal(offer.get("odds")), offer.get("overUnder")
-                        if (
-                            price is None
-                            or line is None
-                            or not offer.get("available")
-                            or book not in SGO_BOOKS
-                        ):
+                    for book, main in (quoted.get("byBookmaker") or {}).items():
+                        if book not in SGO_BOOKS:
                             continue
-                        quotes.append(
-                            {
-                                "game_key": key,
-                                "kind": "player",
-                                "market": market,
-                                "player_name": player,
-                                "name_key": normalized_name(player),
-                                "side": side,
-                                "line": float(line),
-                                "odds": price,
-                                "bookmaker": SGO_BOOKS[book],
-                                "updated_at": seen_at,
-                                "selection_key": f"{normalized_name(player)}|{market}|{side}",
-                            }
-                        )
+                        several = book == SGO_ALT_BOOK and market in SGO_RESERVE_STATS
+                        for offer in [main, *((main.get("altLines") or []) if several else [])]:
+                            price, line = _decimal(offer.get("odds")), offer.get("overUnder")
+                            if price is None or line is None or not offer.get("available"):
+                                continue
+                            quotes.append(
+                                {
+                                    "source": "SportsGameOdds",
+                                    "game_key": key,
+                                    "kind": "player",
+                                    "market": market,
+                                    "player_name": player,
+                                    "name_key": normalized_name(player),
+                                    "side": side,
+                                    "line": float(line),
+                                    "odds": price,
+                                    "bookmaker": SGO_BOOKS[book],
+                                    "updated_at": seen_at,
+                                    "selection_key": f"{normalized_name(player)}|{market}|{side}",
+                                }
+                            )
     return quotes
 
 
-def fetch_sgo_props(client: FeedClient, games: list[dict]) -> list[dict]:
-    """Cestas de 3, PRA, roubos e tocos de todos os jogos abertos do dia, numa consulta só."""
+def fetch_sgo_props(client: FeedClient, games: list[dict], uncovered: Collection[str] = ()) -> list[dict]:
+    """Cestas de 3, PRA, roubos e tocos de todos os jogos abertos do dia, numa consulta só.
+
+    `uncovered`: `game_key` dos jogos sem resposta da The Odds API; neles vêm também PTS, REB e AST.
+    """
+    stats = SGO_STATS | (SGO_RESERVE_STATS if uncovered else {})
     last = max(pd.to_datetime(g["tipoff"], utc=True) for g in games)
     payload = client.get(
         "SportsGameOdds",
@@ -252,8 +263,9 @@ def fetch_sgo_props(client: FeedClient, games: list[dict]) -> list[dict]:
             "startsBefore": (last + pd.Timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "includeOpposingOdds": "true",
             "limit": str(len(games)),  # cada jogo devolvido gasta 1 do limite mensal
-            "oddIDs": ",".join(f"{stat}-PLAYER_ID-game-ou-over" for stat in SGO_STATS.values()),
-        },
+            "oddIDs": ",".join(f"{stat}-PLAYER_ID-game-ou-over" for stat in stats.values()),
+        }
+        | ({"includeAltLines": "true"} if uncovered else {}),
         cost=len(games),
         ttl=600,
     )
@@ -262,4 +274,4 @@ def fetch_sgo_props(client: FeedClient, games: list[dict]) -> list[dict]:
     except (AttributeError, KeyError, TypeError, ValueError):
         raise ProviderError("SportsGameOdds: resposta em formato inesperado.") from None
     keys = {g["game_key"] for g in games}
-    return [q for q in quotes if q["game_key"] in keys]
+    return [q for q in quotes if q["game_key"] in (keys if q["market"] in SGO_STATS else uncovered)]

@@ -51,7 +51,7 @@ def test_sem_consulta_grava_os_palpites_que_esperavam_o_motor(monkeypatch):
 
 
 @pytest.mark.parametrize(("total", "code"), [(7, 1), (9, 0)])
-def test_so_a_segunda_fonte_nao_encerra_a_consulta_do_dia(monkeypatch, total, code):
+def test_so_mercados_em_observacao_nao_encerram_a_consulta_do_dia(monkeypatch, total, code):
     from api import main as api
 
     saved = []
@@ -59,6 +59,6 @@ def test_so_a_segunda_fonte_nao_encerra_a_consulta_do_dia(monkeypatch, total, co
     monkeypatch.setattr(module, "should_fetch", lambda *_: None)
     monkeypatch.setattr(module, "get_state", lambda *_: None)
     monkeypatch.setattr(module, "set_state", lambda *args: saved.append(args))
-    monkeypatch.setattr(api, "refresh_odds", lambda: {"quotes": total, "sgo_quotes": 7, "errors": []})
+    monkeypatch.setattr(api, "refresh_odds", lambda: {"quotes": total, "observed_quotes": 7, "errors": []})
     assert module.main() == code
     assert bool(saved) == (code == 0)

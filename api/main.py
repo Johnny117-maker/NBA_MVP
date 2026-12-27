@@ -872,17 +872,25 @@ def _refresh_odds(keys) -> dict:
         errors.append(str(error))
     # Do jogo mais próximo ao mais distante: se os créditos do dia acabarem, falta odd só nos últimos.
     open_games = [g for g in data["games"] if g["open_for_bets"]]
+    uncovered: list[str] = []  # jogos sem props da The Odds API: a SportsGameOdds cobre, se houver chave
     for game_row in sorted(open_games, key=lambda g: pd.Timestamp(g["tipoff"])):
         try:
             quotes.extend(fetch_prop_odds(client, game_row["game_key"]))
             refreshed.add(game_row["game_key"])
         except ProviderError as error:
             errors.append(f"{game_row['away']} @ {game_row['home']}: {error}")
+            uncovered.append(game_row["game_key"])
     extra: list[dict] = []
     if keys.sportsgameodds and open_games:
         try:
-            extra = fetch_sgo_props(client, open_games)
+            extra = fetch_sgo_props(client, open_games, uncovered)
             refreshed.update("sgo:" + g["game_key"] for g in open_games)
+            reserve = {q["game_key"] for q in extra if q["market"] not in SGO_STATS}
+            refreshed |= reserve
+            if reserve:
+                errors.append(
+                    f"SportsGameOdds cobriu pontos, rebotes e assistências em {len(reserve)} jogo(s)."
+                )
         except ProviderError as error:
             errors.append(str(error))
     quotes.extend(extra)
@@ -905,4 +913,9 @@ def _refresh_odds(keys) -> dict:
     if quotes:
         tracker.save_odds_snapshot(tracker_path(), quotes)
     board = get_board(day, refresh=True)
-    return {"quotes": len(quotes), "sgo_quotes": len(extra), "errors": errors, **record_day_bets(board)}
+    return {
+        "quotes": len(quotes),
+        "observed_quotes": sum(q["market"] in SGO_STATS for q in quotes),
+        "errors": errors,
+        **record_day_bets(board),
+    }

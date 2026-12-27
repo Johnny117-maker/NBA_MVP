@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from api import main
 from src.betting import service
+from src.betting.grading import UNPROVEN_MARKET
 from src.live_providers import ApiKeys
 from src.live_store import save_live_games, set_state
 from src.live_types import LiveGame
@@ -451,18 +452,24 @@ def test_segunda_fonte_de_odds_completa_sem_apagar_a_primeira(client, monkeypatc
     pts = get_state(main.db_path(), key)
     fresh = pd.Timestamp.now(tz="UTC").isoformat()
     steals = pts[0] | dict(
-        market="stl", side="Over", line=0.5, odds=1.9, updated_at=fresh, selection_key="jogador1|stl|Over"
+        source="SportsGameOdds",
+        market="stl",
+        side="Over",
+        line=0.5,
+        odds=1.9,
+        updated_at=fresh,
+        selection_key="jogador1|stl|Over",
     )
     keys = ApiKeys(odds="chave-de-teste", sportsgameodds="outra-chave")
     monkeypatch.setattr(main, "load_api_keys", lambda: keys)
     monkeypatch.setattr(main, "fetch_game_odds", lambda _client: [])
     monkeypatch.setattr(main, "fetch_prop_odds", lambda _client, _key: pts)
-    monkeypatch.setattr(main, "fetch_sgo_props", lambda _client, _games: [steals])
+    monkeypatch.setattr(main, "fetch_sgo_props", lambda _client, _games, _uncovered: [steals])
     monkeypatch.setattr(
         main, "record_day_bets", lambda board: {"all_day_bets": main._record_all_day_bets(board)}
     )
     result = client.post("/api/odds/refresh").json()
-    assert (result["quotes"], result["sgo_quotes"], result["errors"]) == (len(pts) + 1, 1, [])
+    assert (result["quotes"], result["observed_quotes"], result["errors"]) == (len(pts) + 1, 1, [])
 
     board = client.get("/api/board").json()
     assert board["data_status"]["odds_sources"] == ["The Odds API", "SportsGameOdds"]
@@ -482,6 +489,43 @@ def test_segunda_fonte_de_odds_completa_sem_apagar_a_primeira(client, monkeypatc
     assert client.post("/api/odds/refresh").json()["errors"] == ["SportsGameOdds: HTTP 429."]
     after = get_state(main.db_path(), key)
     assert steals in after and [q for q in after if q["market"] == "pts"] == newer
+
+
+def test_sem_credito_a_segunda_fonte_cobre_so_os_jogos_que_faltaram(client, monkeypatch):
+    from src.live_providers import ProviderError
+    from src.live_store import get_state
+
+    key = f"odds_board:{TODAY.isoformat()}"
+    old = get_state(main.db_path(), key)
+    game_key = old[0]["game_key"]
+    reserve = [q | {"source": "SportsGameOdds", "odds": 1.87} for q in old]
+    asked = []
+
+    def sgo(_client, _games, uncovered):
+        asked.append(list(uncovered))
+        return reserve if uncovered and len(asked) > 1 else []
+
+    def no_credit(*_args):
+        raise ProviderError("The Odds API: limite local de consultas atingido.")
+
+    keys = ApiKeys(odds="chave-de-teste", sportsgameodds="outra-chave")
+    monkeypatch.setattr(main, "load_api_keys", lambda: keys)
+    monkeypatch.setattr(main, "fetch_game_odds", no_credit)
+    monkeypatch.setattr(main, "fetch_prop_odds", no_credit)
+    monkeypatch.setattr(main, "fetch_sgo_props", sgo)
+    client.post("/api/odds/refresh")
+    assert get_state(main.db_path(), key) == old  # a reserva veio vazia: nada se perde
+    result = client.post("/api/odds/refresh").json()
+    assert get_state(main.db_path(), key) == reserve and result["observed_quotes"] == 0
+    assert result["errors"][-1] == "SportsGameOdds cobriu pontos, rebotes e assistências em 1 jogo(s)."
+    board = client.get("/api/board").json()
+    assert board["data_status"]["odds_sources"] == ["SportsGameOdds"]
+    assert board["cards"]  # sem o bloqueio de mercado em observação: contam para as indicações
+    assert not any(UNPROVEN_MARKET in c["reasons"] for c in board["cards"])
+
+    monkeypatch.setattr(main, "fetch_prop_odds", lambda _client, _key: old)  # o crédito voltou
+    client.post("/api/odds/refresh")
+    assert asked == [[game_key], [game_key], []] and get_state(main.db_path(), key) == old
 
 
 def test_consulta_de_odds_grava_recomendacoes_como_apostas_automaticas_uma_vez(client, monkeypatch):

@@ -38,7 +38,7 @@ real, informe a linha desejada ou consulte a The Odds API com uma chave própria
 | API-Sports/API-NBA ou RapidAPI | Opcional | Jogos e estatísticas individuais por jogo | Até 95 chamadas/dia; cache de 15 min |
 | balldontlie | Opcional | Jogos; boxscores quando o plano permitir | Até 5 chamadas/minuto; plano grátis não consulta boxscores |
 | The Odds API | Opcional | Linhas de PTS/REB/AST por evento | Consulta por botão, até 48 créditos/dia e 450/mês |
-| SportsGameOdds | Opcional | Linhas de cestas de 3, PRA, roubos e tocos | Junto da The Odds API; 1 por jogo aberto, até 1.500 jogos/mês |
+| SportsGameOdds | Opcional | Linhas de cestas de 3, PRA, roubos e tocos; PTS/REB/AST de reserva | Junto da The Odds API; 1 por jogo aberto, até 1.500 jogos/mês |
 
 O monitor adapta o intervalo entre 30 segundos e cinco minutos; perto do início
 de partidas usa um minuto. O painel visual consulta o estado local a cada 30

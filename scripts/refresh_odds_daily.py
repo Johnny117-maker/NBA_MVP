@@ -63,7 +63,8 @@ def main() -> int:
         print(f"Palpites {day}: " + json.dumps(api.record_day_bets(api.get_board(refresh=True))))
         return 0
     result = api.refresh_odds()  # mesma rota do botão: trava, chave e gravação do quadro
-    main_quotes = result["quotes"] - result["sgo_quotes"]  # só a SportsGameOdds não encerra o dia
+    # Só mercados em observação não encerram o dia: sem PTS, REB e AST não há indicação.
+    main_quotes = result["quotes"] - result["observed_quotes"]
     if main_quotes:
         set_state(api.db_path(), key, {"at": now.isoformat(), "quotes": result["quotes"]})
     print(f"Odds automáticas {day}: " + json.dumps(result, ensure_ascii=False))

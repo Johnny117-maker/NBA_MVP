@@ -81,9 +81,36 @@ def test_sgo_converte_linhas_e_ignora_o_que_nao_esta_a_venda(tmp_path, monkeypat
     ]
     params = asked[0]["params"]
     assert (params["limit"], params["startsBefore"]) == ("2", "2026-12-28T02:00:00Z")
-    assert params["oddIDs"].count("PLAYER_ID") == len(SGO_STATS)
+    assert params["oddIDs"].count("PLAYER_ID") == len(SGO_STATS) and "includeAltLines" not in params
     assert "CHAVE-PRIVADA" not in str(params) and asked[0]["headers"]["X-Api-Key"] == "CHAVE-PRIVADA"
     assert "CHAVE-PRIVADA" not in repr(client.keys)
+
+
+def test_sgo_de_reserva_traz_pontos_so_dos_jogos_que_faltaram(tmp_path, monkeypatch):
+    alts = [_offer("-250", "16.5"), _offer("+300", "28.5", available=False), _offer("+190", "24.5")]
+    books = {"bovada": _offer("-110", "20.5") | {"altLines": alts}, "fanduel": _offer("-115", "20.5")}
+    books["fanduel"]["altLines"] = alts  # várias linhas só da Bovada, como na The Odds API
+    odds = {"points-COBY_1-game-ou-over": books, "steals-COBY_1-game-ou-over": {"bovada": books["bovada"]}}
+    events = [
+        _event("Chicago Bulls", "Cleveland Cavaliers", "2026-12-28T01:00:00.000Z", odds),
+        _event("Washington Wizards", "Boston Celtics", "2026-12-27T23:00:00.000Z", odds),
+    ]
+    client, asked = _client(tmp_path, monkeypatch, {"data": events})
+    quotes = fetch_sgo_props(client, GAMES, [GAMES[0]["game_key"]])
+    points = [q for q in quotes if q["market"] == "pts"]
+    assert {q["game_key"] for q in points} == {"2026-12-27:CHI:CLE"}  # o outro jogo tem a The Odds API
+    assert [(q["bookmaker"], q["line"], q["odds"]) for q in points] == [
+        ("Bovada", 20.5, 1.91),
+        ("Bovada", 16.5, 1.4),
+        ("Bovada", 24.5, 2.9),
+        ("FanDuel", 20.5, 1.87),
+    ]
+    assert [q["line"] for q in quotes if q["market"] == "stl"] == [
+        20.5,
+        20.5,
+    ]  # em observação: só a principal
+    params = asked[0]["params"]
+    assert params["includeAltLines"] == "true" and "points-PLAYER_ID-game-ou-over" in params["oddIDs"]
 
 
 def test_sgo_para_no_limite_mensal_local(tmp_path, monkeypatch):
