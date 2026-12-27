@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal
 
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -647,11 +647,24 @@ def _settle_finished() -> int:
     return service.settle_tracker(db_path(), tracker_path(), today)
 
 
-@app.get("/api/bets")
-def bets(kind: str | None = None) -> list[dict]:
+def _selected_bets(
+    kind: str | None = None,
+    start: date | None = None,
+    end: date | None = None,
+    market: Annotated[list[Literal["pts", "reb", "ast", "outros"]] | None, Query()] = None,
+) -> pd.DataFrame:
+    """Recorte dos segmentadores do Bet Tracker: o mesmo na lista e nas métricas."""
     if kind is not None and kind not in (*tracker.KINDS, tracker.AUTO_KIND, tracker.ALL_DAY_KIND):
         raise HTTPException(422, "Tipo inválido.")
-    return clean(tracker.list_bets(tracker_path(), kind).to_dict("records"))
+    return tracker.list_bets(tracker_path(), kind, start, end, market or ())
+
+
+SelectedBets = Annotated[pd.DataFrame, Depends(_selected_bets)]
+
+
+@app.get("/api/bets")
+def bets(rows: SelectedBets) -> list[dict]:
+    return clean(rows.to_dict("records"))
 
 
 @app.post("/api/bets", status_code=201)
@@ -754,8 +767,8 @@ def settle() -> dict:
 
 
 @app.get("/api/bets/metrics")
-def bet_metrics(kind: str | None = None, focus: str | None = None) -> dict:
-    return clean(tracker.metrics(tracker.list_bets(tracker_path(), kind), focus))
+def bet_metrics(rows: SelectedBets, focus: str | None = None) -> dict:
+    return clean(tracker.metrics(rows, focus))
 
 
 # ---------------------------------------------------------------- desempenho dos modelos

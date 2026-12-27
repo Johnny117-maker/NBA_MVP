@@ -651,3 +651,34 @@ def test_api_inicia_o_monitor_de_jogos(client, monkeypatch):
     with TestClient(main.app):
         pass
     assert started == [main.db_path(), "parado"]
+
+
+def test_segmentadores_do_tracker_valem_para_a_lista_e_as_metricas(client):
+    from src.betting import tracker
+
+    common = dict(matchup="m", kind="simulado", side="Over", line=9.5, probability=0.6, stake=1, odds=2.0)
+    for i, (day, market) in enumerate(
+        [("2026-12-24", "pts"), ("2026-12-25", "reb"), ("2026-12-26", "total"), ("2026-12-26", "pra")]
+    ):
+        kind = "game" if market == "total" else "player"
+        tracker.add_bet(
+            main.tracker_path(),
+            common
+            | dict(game_date=day, game_key=f"{day}:{i}", market=market, bet_type=kind, selection=f"J{i}"),
+        )
+
+    def found(**params):
+        listed = [b["market"] for b in client.get("/api/bets", params=params).json()]
+        metrics = client.get("/api/bets/metrics", params=params | {"focus": "simulado"}).json()
+        assert sorted(listed) == sorted(g["market"] for g in metrics["by_market"])
+        assert metrics["by_kind"].get("simulado", {"bets": 0})["bets"] == len(listed)
+        return listed
+
+    assert found() == ["pts", "reb", "total", "pra"]
+    assert found(start="2026-12-25", end="2026-12-25") == ["reb"]  # os dois extremos contam
+    assert found(start="2026-12-25") == ["reb", "total", "pra"]
+    assert found(market="outros") == ["total", "pra"]
+    assert found(market=["pts", "outros"], end="2026-12-24") == ["pts"]
+    assert found(start="2026-12-30") == []
+    assert client.get("/api/bets", params={"market": "xyz"}).status_code == 422
+    assert client.get("/api/bets/metrics", params={"start": "ontem"}).status_code == 422

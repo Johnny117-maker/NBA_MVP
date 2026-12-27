@@ -520,6 +520,8 @@ def test_banco_antigo_ganha_coluna_origin_sem_perder_apostas(tmp_path):
     bets = tracker.list_bets(path)
     assert list(bets["kind"]) == ["simulado", *[tracker.AUTO_KIND] * 3]
     assert len(tracker.list_bets(path, tracker.AUTO_KIND)) == 3
+    many = pd.concat([bets.assign(selection=f"J{i}") for i in range(20)], ignore_index=True)
+    assert len(tracker.metrics(many)["by_player"]) == 20  # todos: a página abre as apostas de qualquer um
     focused = tracker.metrics(bets, focus=tracker.AUTO_KIND)
     assert set(focused["by_kind"]) == {"simulado", tracker.AUTO_KIND}
     assert [row["bets"] for row in focused["by_market"]] == [3]

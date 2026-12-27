@@ -17,7 +17,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,8 @@ from .odds import no_vig_probabilities
 KINDS = ("simulado", "nao_apostado", "apostado")
 AUTO_KIND = "automatico"
 ALL_DAY_KIND = "todos_palpites"
+MAIN_MARKETS = ("pts", "reb", "ast")
+OTHER_MARKETS = "outros"  # no filtro por mercado: tudo o que não é `MAIN_MARKETS`
 STATUSES = ("pendente", "ganha", "perdida", "devolvida", "anulada")
 
 _SNAPSHOT_TABLE = """
@@ -199,11 +201,25 @@ def add_all_day_bets(path: str | Path, bets: list[dict]) -> int:
     return added
 
 
-def list_bets(path: str | Path, kind: str | None = None) -> pd.DataFrame:
+def list_bets(
+    path: str | Path,
+    kind: str | None = None,
+    start: date | None = None,
+    end: date | None = None,
+    markets: Collection[str] = (),
+) -> pd.DataFrame:
+    """Registros por data do jogo (`start` e `end` inclusive) e mercado; sem filtro, todos."""
     with connect(path) as connection:
         frame = pd.read_sql_query("SELECT * FROM bets ORDER BY game_date, id", connection)
     frame.loc[frame["origin"].eq("auto"), "kind"] = AUTO_KIND
     frame.loc[frame["origin"].eq("auto_todas"), "kind"] = ALL_DAY_KIND
+    if start:
+        frame = frame.loc[frame["game_date"].ge(start.isoformat())]
+    if end:
+        frame = frame.loc[frame["game_date"].le(end.isoformat())]
+    if markets:
+        group = frame["market"].where(frame["market"].isin(MAIN_MARKETS), OTHER_MARKETS)
+        frame = frame.loc[group.isin(markets)]
     return frame.loc[frame["kind"].eq(kind)].reset_index(drop=True) if kind else frame
 
 
@@ -432,7 +448,7 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
         ({"player": p, **_group_metrics(r)} for p, r in players.groupby("selection")),
         key=lambda row: row["profit"],
         reverse=True,
-    )[:15]
+    )
     settled = cumulative_source.loc[
         cumulative_source["profit"].notna() & cumulative_source["status"].ne("pendente")
     ].sort_values(["settled_at", "id"])

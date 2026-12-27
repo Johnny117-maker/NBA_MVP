@@ -1,7 +1,7 @@
 "use client";
 
-import { CheckCheck, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { CheckCheck, Trash2, X } from "lucide-react";
+import { useRef, useState } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Disclaimer, EmptyState, ErrorState, LoadingGrid, PageHeader, Section, StatTile } from "@/components/common";
@@ -32,21 +32,31 @@ const KINDS = [
   ["automatico", "Automáticas", "var(--chart-3)"],
   ["todos_palpites", "Todos os palpites", "var(--chart-4)"],
 ] as const;
+const MARKETS = [["pts", "Pontos"], ["reb", "Rebotes"], ["ast", "Assistências"], ["outros", "Outros"]] as const;
 const STATUS_TONE: Record<string, string> = { ganha: "text-positive", perdida: "text-negative", pendente: "text-muted-foreground", anulada: "text-grade-moderate", devolvida: "text-grade-moderate" };
 
-function GroupTable<K extends string>({ title, rows, labelKey }: { title: string; rows: (Group & Record<K, string>)[]; labelKey: K }) {
+/** `onPick`: o nome vira botão e a tabela rola, porque lista todos os jogadores. */
+function GroupTable<K extends string>({ title, hint, rows, labelKey, picked, onPick }: {
+  title: string; hint?: string; rows: (Group & Record<K, string>)[]; labelKey: K; picked?: string | null; onPick?: (label: string) => void;
+}) {
   if (!rows.length) return null;
   return (
-    <Section title={title}>
-      <div className="overflow-x-auto rounded-xl border border-border bg-card">
+    <Section title={title} hint={hint}>
+      <div className={cn("overflow-x-auto rounded-xl border border-border bg-card", onPick && "max-h-128 overflow-y-auto")}>
         <table className="tabular w-full text-sm">
-          <thead><tr className="border-b border-border text-xs text-muted-foreground">
+          <thead className="sticky top-0 bg-card"><tr className="border-b border-border text-xs text-muted-foreground">
             {["", "Registros", "Liquidadas", "Acerto", "Lucro", "ROI", "EV médio"].map((h, i) => <th key={h + i} className={`px-3 py-2 font-medium ${i ? "text-right" : "text-left"}`}>{h}</th>)}
           </tr></thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r[labelKey]} className="border-b border-border/60 last:border-0">
-                <td className="px-3 py-2">{r[labelKey]}</td>
+              <tr key={r[labelKey]} className={cn("border-b border-border/60 last:border-0", picked === r[labelKey] && "bg-accent")}>
+                <td className="px-3 py-2">
+                  {onPick ? (
+                    <button onClick={() => onPick(r[labelKey])} aria-pressed={picked === r[labelKey]} className="text-left font-medium underline-offset-4 hover:text-primary hover:underline">
+                      {r[labelKey]}
+                    </button>
+                  ) : r[labelKey]}
+                </td>
                 <td className="px-3 py-2 text-right">{r.bets}</td>
                 <td className="px-3 py-2 text-right">{r.settled}</td>
                 <td className="px-3 py-2 text-right">{pct(r.win_rate)}</td>
@@ -64,8 +74,14 @@ function GroupTable<K extends string>({ title, rows, labelKey }: { title: string
 
 export default function TrackerPage() {
   const [kind, setKind] = useState<string>("apostado");
-  const metrics = useApi<Metrics>(`/api/bets/metrics?focus=${kind}`);
-  const bets = useApi<Bet[]>("/api/bets");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [markets, setMarkets] = useState<string[]>([]);
+  const [player, setPlayer] = useState<string | null>(null);
+  const records = useRef<HTMLDivElement>(null);
+  const filters = new URLSearchParams([...(start ? [["start", start]] : []), ...(end ? [["end", end]] : []), ...markets.map((k) => ["market", k])]).toString();
+  const metrics = useApi<Metrics>(`/api/bets/metrics?focus=${kind}&${filters}`);
+  const bets = useApi<Bet[]>(`/api/bets?${filters}`);
   const [message, setMessage] = useState<string | null>(null);
   const reload = () => { metrics.reload(); bets.reload(); };
 
@@ -79,7 +95,10 @@ export default function TrackerPage() {
   const m = metrics.data;
   const g = m?.by_kind[kind];
   const kindLabel = KINDS.find(([k]) => k === kind)?.[1];
-  const rows = (bets.data ?? []).filter((b) => b.kind === kind);
+  const rows = (bets.data ?? []).filter((b) => b.kind === kind && (!player || b.selection === player));
+  const clearFilters = () => { setStart(""); setEnd(""); setMarkets([]); };
+  const pickPlayer = (name: string) => { setPlayer(name); records.current?.scrollIntoView({ behavior: "smooth", block: "start" }); };
+  const dateInput = "rounded-lg border border-input bg-card px-2.5 py-1 text-sm dark:scheme-dark";
 
   return (
     <>
@@ -93,7 +112,30 @@ export default function TrackerPage() {
       {(metrics.error || bets.error) && <ErrorState error={(metrics.error || bets.error)!} onRetry={reload} />}
       {metrics.loading && !m && <LoadingGrid rows={4} className="xl:grid-cols-4" />}
 
-      <div className="flex rounded-lg border border-border bg-card p-0.5 text-sm w-fit" role="radiogroup" aria-label="Tipo de registro">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-border bg-card px-4 py-3 text-sm">
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Data do jogo">
+          <span className="text-muted-foreground">Data</span>
+          <input type="date" aria-label="De" value={start} max={end || undefined} onChange={(e) => setStart(e.target.value)} className={dateInput} />
+          <span className="text-muted-foreground">até</span>
+          <input type="date" aria-label="Até" value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} className={dateInput} />
+        </div>
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Tipo de aposta">
+          <span className="mr-1 text-muted-foreground">Tipo de aposta</span>
+          {MARKETS.map(([key, label]) => {
+            const on = markets.includes(key);
+            return (
+              <button key={key} aria-pressed={on} title={key === "outros" ? "Vencedor, handicap, total e os demais mercados" : undefined}
+                onClick={() => setMarkets(on ? markets.filter((k) => k !== key) : [...markets, key])}
+                className={cn("rounded-full border px-3 py-1 text-xs", on ? "border-primary bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground")}>
+                {label}
+              </button>
+            );
+          })}
+        </div>
+        {filters && <button onClick={clearFilters} className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground">Limpar filtros</button>}
+      </div>
+
+      <div className="flex flex-wrap rounded-lg border border-border bg-card p-0.5 text-sm w-fit" role="radiogroup" aria-label="Tipo de registro">
         {KINDS.map(([k, label]) => (
           <button key={k} role="radio" aria-checked={kind === k} onClick={() => setKind(k)} className={cn("rounded-md px-3 py-1", kind === k ? "bg-accent font-medium" : "text-muted-foreground")}>
             {label} <span className="tabular text-xs text-muted-foreground">{m?.by_kind[k]?.bets ?? 0}</span>
@@ -115,7 +157,9 @@ export default function TrackerPage() {
             )}
           </div>
         ) : (
-          <EmptyState title={`Nenhum registro em “${kindLabel}”`}>Registre palpites pelos cards de Betting Intelligence.</EmptyState>
+          <EmptyState title={`Nenhum registro em “${kindLabel}”${filters ? " com esses filtros" : ""}`}>
+            {filters ? "Mude a data ou o tipo de aposta." : "Registre palpites pelos cards de Betting Intelligence."}
+          </EmptyState>
         )
       )}
 
@@ -141,15 +185,22 @@ export default function TrackerPage() {
       )}
 
       {m && (
-        <div className="grid gap-6 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
           <GroupTable title={`Por mercado · ${kindLabel}`} rows={m.by_market} labelKey="market" />
           <GroupTable title={`Por faixa de odd · ${kindLabel}`} rows={m.by_odds_band} labelKey="band" />
         </div>
       )}
-      {m && <GroupTable title={`Por jogador · ${kindLabel}`} rows={m.by_player.slice(0, 15)} labelKey="player" />}
+      {m && <GroupTable title={`Por jogador · ${kindLabel}`} hint="clique no nome para ver só as apostas desse jogador" rows={m.by_player} labelKey="player" picked={player} onPick={pickPlayer} />}
 
-      <Section title={`Registros: ${kindLabel}`}>
+      <div ref={records} className="scroll-mt-20">
+      <Section title={`Registros: ${kindLabel}${player ? ` · ${player}` : ""}`}>
+        {player && (
+          <button onClick={() => setPlayer(null)} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-sm hover:bg-accent">
+            <X className="size-3.5" aria-hidden /> Ver todos os jogadores
+          </button>
+        )}
         {bets.loading && !bets.data && <LoadingGrid rows={1} />}
+        {player && bets.data && !rows.length && <EmptyState title={`Nenhum registro de ${player} em “${kindLabel}”`} />}
         {rows.length > 0 && (
           <div className="overflow-x-auto rounded-xl border border-border bg-card">
             <table className="tabular w-full text-sm">
@@ -196,6 +247,7 @@ export default function TrackerPage() {
           </div>
         )}
       </Section>
+      </div>
       <Disclaimer />
     </>
   );
