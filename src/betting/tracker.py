@@ -492,7 +492,8 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
             if len(fair)
             else None
         )
-    # Retorno esperado se a chance real for a do fechamento da Pinnacle (`pinnacle_close`); só automáticas.
+    # Retorno esperado se a chance real for a do fechamento da Pinnacle: automáticas e apostas reais
+    # (`pinnacle_close`).
     sharp = data.loc[data["pinnacle_fair"].notna()]
     pinnacle: dict[str, Any] | None = None
     if len(sharp):

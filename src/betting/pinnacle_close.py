@@ -1,4 +1,4 @@
-"""Preço final (fechamento) da Pinnacle nos palpites automáticos: a régua para julgar o motor.
+"""Preço final (fechamento) da Pinnacle nos palpites automáticos e nas apostas reais: a régua do motor.
 
 Pedido do dono em 2026-12-27. Comparar a odd pega com o fechamento sem margem mostra se um palpite valia a
 pena com muito menos sorte no meio do que contar acertos. Só mede: não entra na projeção, na chance nem na
@@ -24,8 +24,8 @@ from . import tracker
 HOST = "sports-betting-odds-arbitrage-api.p.rapidapi.com"
 URL = f"https://{HOST}/v1/player-props/history"
 PAGE_GAMES = 10  # máximo de jogos por pedido no plano grátis
-# shortcut: depois de 10 dias sem a tarefa diária nem o botão "liquidar", os dias antigos ficam sem
-# fechamento; aumentar custa só mais pedidos.
+# shortcut: depois de 10 dias sem a tarefa diária nem o botão "liquidar", as automáticas antigas ficam sem
+# fechamento; aumentar custa só mais pedidos. Apostas reais são poucas e não têm limite.
 DAYS_BACK = 10
 GRADING_DAYS = 2  # depois disso o dia vale como está: a Pinnacle pode não ter cotado algum jogo
 MARKETS = {"Points": "pts", "Rebounds": "reb", "Assists": "ast"}
@@ -33,8 +33,14 @@ MARKETS = {"Points": "pts", "Rebounds": "reb", "Assists": "ast"}
 # dispersão, ajustada em 24/10 a 30/11/2026. Em dezembro (4.007 linhas) previsto e real diferiram até 2,5
 # pontos em quase todas as distâncias e 3,4 no pior caso (8 pontos acima da linha, Over superestimado).
 SHAPES = {"pts": 1 / 0.16, "reb": 1 / 0.04, "ast": 1 / 0.04}
-# shortcut: nomes vistos diferentes dos nossos em 25 e 26/12/2026; acrescentar quando faltar alguém.
-NAMES = {"mikelbrown": "mikelbrownjr"}
+# shortcut: todos os nomes diferentes dos nossos de 24/10 a 26/12/2026; acrescentar quando faltar alguém.
+NAMES = {
+    "dariusacuff": "dariusacuffjr",
+    "jaimejaquez": "jaimejaquezjr",
+    "mikelbrown": "mikelbrownjr",
+    "robertwilliams": "robertwilliamsiii",
+    "ronaldholland": "ronaldhollandii",
+}
 
 logger = logging.getLogger(__name__)
 
@@ -102,7 +108,7 @@ def _games(db_path: Path, day: str) -> int:
 
 
 def fill(db_path: str | Path, tracker_path: str | Path, today: str, keys: ApiKeys | None = None) -> int:
-    """Grava `pinnacle_fair` nos palpites automáticos de jogador já liquidados. Devolve quantos preencheu.
+    """Grava `pinnacle_fair` nas automáticas e apostas reais de jogador já liquidadas. Devolve quantas.
 
     Sem chave, usa só os dias já guardados. Falha da fonte vira aviso no log: a liquidação não depende disto.
     """
@@ -110,9 +116,9 @@ def fill(db_path: str | Path, tracker_path: str | Path, today: str, keys: ApiKey
     with tracker.connect(tracker_path) as connection:
         bets = connection.execute(
             "SELECT id, game_date, selection, market, side, line FROM bets WHERE pinnacle_fair IS NULL "
-            "AND origin IN ('auto','auto_todas') AND bet_type='player' AND status IN ('ganha','perdida') "
-            "AND odds IS NOT NULL AND game_date >= ? AND game_date < ?",
-            ((limit - timedelta(DAYS_BACK)).isoformat(), today),
+            "AND bet_type='player' AND status IN ('ganha','perdida') AND odds IS NOT NULL AND game_date < ? "
+            "AND (kind='apostado' OR (origin IN ('auto','auto_todas') AND game_date >= ?))",
+            (today, (limit - timedelta(DAYS_BACK)).isoformat()),
         ).fetchall()
     client, values = FeedClient(db_path, keys), []
     for day in sorted({bet["game_date"] for bet in bets}, reverse=True):

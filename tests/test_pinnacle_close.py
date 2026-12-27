@@ -1,4 +1,4 @@
-"""Fechamento da Pinnacle: chance no lado e na linha certos, poucos pedidos e só nas automáticas."""
+"""Fechamento da Pinnacle: lado e linha certos, poucos pedidos, só automáticas e apostas reais."""
 
 import json
 import sqlite3
@@ -33,7 +33,7 @@ def paths(tmp_path):
     with tracker.connect(bets) as connection:
         connection.execute("UPDATE bets SET status='ganha', profit=0.5")
         connection.execute("UPDATE bets SET origin='auto' WHERE id IN (1,2)")
-        connection.execute("UPDATE bets SET origin='auto_todas' WHERE id=3")  # o 4 foi gravado pelo usuário
+        connection.execute("UPDATE bets SET origin='auto_todas' WHERE id=3")  # o 4 é simulado do usuário
     return db, bets
 
 
@@ -55,20 +55,37 @@ def asked(monkeypatch):
 KEYS = ApiKeys(pinnacle_props="CHAVE-PRIVADA")
 
 
-def test_grava_a_chance_do_lado_e_da_linha_so_nas_automaticas(paths, asked):
+def test_grava_a_chance_do_lado_e_da_linha_nas_automaticas(paths, asked):
     db, bets = paths
     assert pinnacle_close.fill(db, bets, DAY, KEYS) == 0 and not asked[0]  # dia ainda não encerrado
     assert pinnacle_close.fill(db, bets, "2026-12-28", KEYS) == 3
     fair = tracker.list_bets(bets).sort_values("id")["pinnacle_fair"].tolist()
     assert fair[0] == pytest.approx(0.55) and fair[2] == pytest.approx(0.45)
     assert 0.65 < fair[1] < 0.75  # 4 pontos acima da linha: o Under fica mais provável
-    assert fair[3] != fair[3]  # aposta do usuário não é tocada (NaN)
+    assert fair[3] != fair[3]  # simulado do usuário não é tocado (NaN)
     assert pinnacle_close.fill(db, bets, "2026-12-28", KEYS) == 0 and len(asked[0]) == 1
 
     metrics = tracker.metrics(tracker.list_bets(bets), tracker.AUTO_KIND)["pinnacle"]
     assert metrics["bets"] == 2 and metrics["games"] == 1
     assert metrics["average"] == pytest.approx((1.5 * fair[0] + 1.5 * fair[1]) / 2 - 1)
     assert tracker.metrics(tracker.list_bets(bets), "simulado")["pinnacle"] is None
+
+
+def test_aposta_real_entra_mesmo_antiga(paths, asked):
+    db, bets = paths
+    with tracker.connect(bets) as connection:
+        connection.execute("UPDATE bets SET kind='apostado' WHERE id=4")
+    assert pinnacle_close.fill(db, bets, "2027-01-20", KEYS) == 1  # as automáticas já passaram do limite
+    metrics = tracker.metrics(tracker.list_bets(bets), "apostado")["pinnacle"]
+    assert metrics["bets"] == 1 and metrics["average"] == pytest.approx(1.5 * 0.55 - 1)
+
+
+def test_nome_sem_sufixo_na_pinnacle_acha_o_jogador(paths, asked):
+    db, bets = paths
+    asked[1][0] = _page(_prop("Darius Acuff", "Points", 20.5, 0.45))
+    with tracker.connect(bets) as connection:
+        connection.execute("UPDATE bets SET selection='Darius Acuff Jr.' WHERE id=1")
+    assert pinnacle_close.fill(db, bets, "2026-12-28", KEYS) == 1
 
 
 def test_dia_guardado_nao_e_pedido_de_novo_nem_precisa_de_chave(paths, asked):

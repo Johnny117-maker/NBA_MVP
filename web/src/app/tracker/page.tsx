@@ -97,7 +97,7 @@ export default function TrackerPage() {
   const m = metrics.data;
   const g = m?.by_kind[kind];
   const [, kindLabel, kindColor] = KINDS.find(([k]) => k === kind) ?? KINDS[0];
-  const automatic = kind === "automatico" || kind === "todos_palpites";
+  const measured = kind === "apostado" || kind === "automatico" || kind === "todos_palpites"; // têm o preço da Pinnacle
   const curve = (m?.cumulative ?? []).filter((c) => c.kind === kind);
   const rows = (bets.data ?? []).filter((b) => b.kind === kind && (!player || b.selection === player));
   // API aberta antes de uma atualização ignora os filtros e devolve tudo: melhor avisar do que mostrar o recorte errado.
@@ -159,7 +159,7 @@ export default function TrackerPage() {
 
       {m && (
         g ? (
-          <div className={cn("grid gap-3 sm:grid-cols-2", automatic ? "xl:grid-cols-3" : "xl:grid-cols-5")}>
+          <div className={cn("grid gap-3 sm:grid-cols-2", measured ? "xl:grid-cols-3" : "xl:grid-cols-5")}>
             <StatTile label="Lucro (unidades)" value={money(g.profit)} tone={g.profit >= 0 ? "positive" : "negative"} detail={`${money(g.staked)} apostadas`} />
             <StatTile label="ROI / Yield" value={signedPct(g.roi)} detail="lucro ÷ total apostado" tone={g.roi == null ? "muted" : g.roi >= 0 ? "positive" : "negative"} />
             <StatTile label="Taxa de acerto" value={pct(g.win_rate)} detail={`${g.wins}/${g.settled} liquidadas`} />
@@ -169,12 +169,12 @@ export default function TrackerPage() {
             ) : (
               <StatTile label="CLV" value={m.clv ? signedPct(m.clv.average) : "—"} detail={m.clv ? `${m.clv.bets} com odd de fechamento, com a margem da casa` : m.without_close ? `${m.without_close} apostas sem cotação na última hora antes do jogo` : "nenhuma aposta encerrada"} />
             )}
-            {automatic && (
+            {measured && (
               <StatTile
                 label="Contra o preço final da Pinnacle"
                 value={m.pinnacle ? signedPct(m.pinnacle.average) : "—"}
                 tone={!m.pinnacle ? "muted" : m.pinnacle.ci95[0] > 0 ? "positive" : m.pinnacle.ci95[1] < 0 ? "negative" : "default"}
-                detail={m.pinnacle ? `retorno esperado; margem de erro de ${signedPct(m.pinnacle.ci95[0])} a ${signedPct(m.pinnacle.ci95[1])}, ${m.pinnacle.bets} palpites em ${m.pinnacle.games} jogos` : "chega no dia seguinte aos jogos"}
+                detail={m.pinnacle ? `retorno esperado; margem de erro de ${signedPct(m.pinnacle.ci95[0])} a ${signedPct(m.pinnacle.ci95[1])}, ${m.pinnacle.bets} ${kind === "apostado" ? "apostas" : "palpites"} em ${m.pinnacle.games} jogos` : "chega no dia seguinte aos jogos"}
               />
             )}
           </div>
