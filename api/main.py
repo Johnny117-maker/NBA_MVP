@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse
 
 from src import store
 from src.app_paths import data_path
-from src.betting import service, tracker
+from src.betting import external_picks, service, tracker
 from src.betting.backtest import calibration_report, probability_backtest
 from src.betting.grading import (
     GRADE_RANK,
@@ -769,6 +769,12 @@ def settle() -> dict:
 @app.get("/api/bets/metrics")
 def bet_metrics(rows: SelectedBets, focus: str | None = None) -> dict:
     return clean(tracker.metrics(rows, focus))
+
+
+@app.get("/api/external-picks")
+def external_comparison() -> dict:
+    """Comparativo: automáticas × ferramentas gratuitas (PropLab e LazyEdge), só leitura."""
+    return clean(external_picks.comparison(db_path(), tracker_path(), service.today_et()))
 
 
 # ---------------------------------------------------------------- desempenho dos modelos

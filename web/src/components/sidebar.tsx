@@ -11,6 +11,7 @@ import {
   ListOrdered,
   Menu,
   NotebookPen,
+  Scale,
   Search,
   Shield,
   Swords,
@@ -37,6 +38,7 @@ export const NAV = [
   { href: "/modelos", label: "Model Performance", icon: Gauge },
   { href: "/erros", label: "Error Intelligence", icon: Brain },
   { href: "/tracker", label: "Bet Tracker", icon: NotebookPen },
+  { href: "/comparativo", label: "Comparativo", icon: Scale },
 ] as const;
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {

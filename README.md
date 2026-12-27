@@ -66,7 +66,8 @@ voltada a apostas com valor esperado positivo:
 - `web/`: Next.js + TypeScript + Tailwind + shadcn/ui + Recharts, tema escuro, com as páginas
   Overview, Jogos do Dia, Betting Intelligence, Player Props, Painel Props (últimos 10 jogos contra
   a linha, resumo e calculadora), Game Analysis, Parlay Builder,
-  Player Explorer, Team Analytics, Model Performance e Bet Tracker.
+  Player Explorer, Team Analytics, Model Performance, Bet Tracker e Comparativo (automáticas contra
+  o resultado publicado por PropLab e LazyEdge).
 
 Requer Node.js 20+ além do Python. Em dois terminais:
 

@@ -7,8 +7,8 @@ payload aqui, atualize o conjunto correspondente. Campos opcionais do TS (`campo
 import pandas as pd
 
 from api import main
-from src.betting import service, tracker
-from src.live_providers import ApiKeys
+from src.betting import external_picks, service, tracker
+from src.live_providers import ApiKeys, FeedClient
 from src.ml import tracking
 from tests.test_api import TODAY, client  # noqa: F401  (fixture: banco temporário e segredos isolados)
 
@@ -351,3 +351,29 @@ def test_contrato_do_desempenho_prospectivo(client, tmp_path, monkeypatch):  # n
     assert prospective["markets"]
     for market in prospective["markets"]:
         _has(market, PROSPECTIVE_MARKET, "ProspectiveMarket")
+
+
+def test_contrato_do_comparativo(client, monkeypatch):  # noqa: F811
+    # web/src/app/comparativo/page.tsx — Comparison, Source, Summary, Day e Pick
+    day = (TODAY - pd.Timedelta(days=1)).isoformat()
+    record = {"dailyResults": [{"date": day, "picksSettled": 2, "hits": 1, "profit": -0.1}]}
+    pick = {
+        "playerName": "J1", "teamAbbr": "AAA", "opponentAbbr": "BBB", "statType": "PtsReb", "line": 20.5,
+        "direction": "Over", "outcome": "pending", "odds": -110,
+    }  # fmt: skip
+    board = {"slateDate": TODAY.isoformat(), "picks": [pick]}
+    monkeypatch.setattr(FeedClient, "get", lambda _s, _p, url, **_k: record if "record" in url else board)
+    monkeypatch.setattr(external_picks, "_lazyedge_day", lambda *_args: None)
+    report = client.get("/api/external-picks").json()
+    _has(report, {"sources", "curve", "today"}, "comparativo/Comparison")
+    assert [s["key"] for s in report["sources"]] == ["nosso", "proplab", "lazyedge"]
+    for source in report["sources"]:
+        _has(source, {"key", "name", "url", "error", "daily", "same_days", "season"}, "Source")
+        for period in ("same_days", "season"):
+            _has(source[period], {"days", "since", "settled", "wins", "win_rate", "profit", "roi"}, "Summary")
+    _has(report["sources"][1]["daily"][0], {"date", "settled", "wins", "staked", "profit"}, "Day")
+    _has(
+        report["today"][1]["picks"][0],
+        {"selection", "matchup", "market", "side", "line", "odds", "status"},
+        "Pick",
+    )
