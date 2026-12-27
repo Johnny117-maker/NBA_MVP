@@ -96,6 +96,10 @@ export default function TrackerPage() {
   const g = m?.by_kind[kind];
   const kindLabel = KINDS.find(([k]) => k === kind)?.[1];
   const rows = (bets.data ?? []).filter((b) => b.kind === kind && (!player || b.selection === player));
+  // API aberta antes de uma atualização ignora os filtros e devolve tudo: melhor avisar do que mostrar o recorte errado.
+  const ignored = !bets.loading && !bets.error && (bets.data ?? []).some((b) =>
+    (start && b.game_date < start) || (end && b.game_date > end) ||
+    (markets.length > 0 && !markets.includes(MARKETS.some(([k]) => k === b.market) ? b.market : "outros")));
   const clearFilters = () => { setStart(""); setEnd(""); setMarkets([]); };
   const pickPlayer = (name: string) => { setPlayer(name); records.current?.scrollIntoView({ behavior: "smooth", block: "start" }); };
   const dateInput = "rounded-lg border border-input bg-card px-2.5 py-1 text-sm dark:scheme-dark";
@@ -133,7 +137,13 @@ export default function TrackerPage() {
           })}
         </div>
         {filters && <button onClick={clearFilters} className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground">Limpar filtros</button>}
+        {m && (metrics.loading || bets.loading) && <span role="status" className="text-xs text-muted-foreground">Atualizando…</span>}
       </div>
+      {ignored && (
+        <p role="alert" className="rounded-xl border border-negative/40 bg-negative/10 px-4 py-3 text-sm">
+          Os filtros não foram aplicados: os números abaixo são de todas as datas e tipos. O app aberto é de antes desta função; feche e abra de novo.
+        </p>
+      )}
 
       <div className="flex flex-wrap rounded-lg border border-border bg-card p-0.5 text-sm w-fit" role="radiogroup" aria-label="Tipo de registro">
         {KINDS.map(([k, label]) => (
