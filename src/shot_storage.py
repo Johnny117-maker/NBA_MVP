@@ -168,6 +168,17 @@ def read_shots_for_zone_reference(path: Path = DEFAULT_DB_PATH) -> pd.DataFrame:
     return data
 
 
+def read_shot_type_totals(path: Path, season: str) -> pd.DataFrame:
+    """Tentativas e acertos da liga por tipo de ação na temporada, somados no banco."""
+    with closing(sqlite3.connect(path)) as connection:
+        return pd.read_sql_query(
+            "SELECT action_type, shot_type, COUNT(*) AS attempts, SUM(shot_made) AS makes "
+            "FROM player_shots WHERE season = ? GROUP BY action_type, shot_type",
+            connection,
+            params=[season],
+        )
+
+
 def list_players_with_shots(path: Path = DEFAULT_DB_PATH) -> pd.DataFrame:
     """Jogadores distintos com pelo menos um arremesso coletado (`player_id`,
     `player_name`) — para popular um seletor sem carregar nenhuma linha de

@@ -46,6 +46,7 @@ from src.betting.markets import (
 from src.betting.odds import expected_value
 from src.betting.odds_feed import fetch_game_odds, fetch_prop_odds
 from src.betting.parlay import Leg, analyze_parlay
+from src.betting.props_panel import allowed_by_team, highlights, main_quote, panel_rows
 from src.betting.team_ratings import team_summary
 from src.live_providers import FeedClient, ProviderError
 from src.live_store import connect_state, get_state, set_state
@@ -307,11 +308,7 @@ def player(
         if line is not None:
             reference, source = line, "Informada"
         elif quotes:
-            # Linha principal: preço justo mais perto de 50% (não a de maior EV, que lidera o quadro).
-            main = min(
-                quotes,
-                key=lambda q: (abs((q["fair_probability"] or q["implied_probability"]) - 0.5), q["line"]),
-            )
+            main = main_quote(quotes)
             reference, source = main["line"], f"Casa: {main['bookmaker']}"
         else:
             reference, source = (
@@ -377,6 +374,25 @@ def player(
             "hit_rates": hit_rates(values, reference_line) if reference_line is not None else [],
             "comparison": service.compare_sources(quotes, projection["line"]) if projection else None,
             "opponent": (game["away"] if game["home"] == team else game["home"]) if game else None,
+            "defenses": allowed_by_team(history, market),
+            "injuries": game["injuries"] if game else [],
+            "injury_updated_at": board["data_status"]["injury_updated_at"]
+            if board["data_status"]["injury_bulletin_ok"]
+            else None,
+        }
+    )
+
+
+@app.get("/api/props/panel")
+def props_panel() -> dict:
+    """Painel Props: taxa dos últimos 10 jogos contra a linha da casa, para os jogos ainda abertos."""
+    board = get_board()
+    rows = panel_rows(board["cards"], _history())
+    return clean(
+        {
+            "rows": rows,
+            "highlights": {side: highlights(rows, side) for side in ("Over", "Under")},
+            "data_status": board["data_status"],
         }
     )
 
@@ -436,6 +452,34 @@ def player_shots(player_id: int, opponent: str | None = None) -> dict:
             "opponent": opponent if opponent in TEAM_ABBREVIATION_TO_NAME else None,
             "matchup_total": matchup["total"],
             "free_throws": matchup["free_throws"],
+        }
+    )
+
+
+@app.get("/api/players/{player_id}/shot-map")
+def player_shot_map(player_id: int, last: int | None = Query(None, ge=1), threes: bool = False) -> dict:
+    """Cada arremesso da temporada (ou dos `last` jogos mais recentes) e o acerto por tipo contra a liga."""
+    from src.shot_features import shot_types
+    from src.shot_storage import read_player_shots, read_shot_type_totals
+
+    shots = read_player_shots(db_path(), player_id=player_id)
+    if shots.empty:
+        return {"season": None, "last_game": None, "shots": [], "types": []}
+    season = shots["season"].max()
+    shots = shots.loc[shots["season"].eq(season)]
+    last_game = shots["game_date"].max().date().isoformat()
+    if last:
+        shots = shots.loc[shots["game_date"].isin(shots["game_date"].drop_duplicates().nlargest(last))]
+    shots, types = shot_types(shots, read_shot_type_totals(db_path(), season), threes)
+    shots = shots.assign(date=shots["game_date"].dt.strftime("%Y-%m-%d")).rename(
+        columns={"loc_x": "x", "loc_y": "y", "shot_made": "made"}
+    )
+    return clean(
+        {
+            "season": season,
+            "last_game": last_game,
+            "shots": shots[["x", "y", "made", "points", "kind", "date", "opponent"]].to_dict("records"),
+            "types": types.to_dict("records"),
         }
     )
 

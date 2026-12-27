@@ -30,6 +30,12 @@ export function signed(value: number | null | undefined, digits = 1): string {
   return `${value > 0 ? "+" : ""}${num(value, digits)}`;
 }
 
+/** Número digitado com vírgula ou ponto; null se inválido. O limite de casas impede ler "1.000" (mil) como 1. */
+export function parseDecimal(text: string, maxDigits: number): number | null {
+  const value = text.trim().replace(/[.,]$/, ""); // "28," no meio da digitação já vale 28
+  return new RegExp(`^\\d+([.,]\\d{1,${maxDigits}})?$`).test(value) ? Number(value.replace(",", ".")) : null;
+}
+
 export function money(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return dash;
   return value.toLocaleString(BR, { minimumFractionDigits: 2, maximumFractionDigits: 2 });

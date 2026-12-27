@@ -3,14 +3,15 @@
 import { useState } from "react";
 
 import { HistoryVsLine } from "@/components/charts";
-import { EmptyState, ErrorState, LoadingGrid, StatTile } from "@/components/common";
+import { DecimalField, EmptyState, ErrorState, LoadingGrid, StatTile } from "@/components/common";
 import { type FilterOptions, filterQuery, GameFilters, NO_FILTERS } from "@/components/game-filters";
 import { PlayTypes } from "@/components/play-types";
+import { ShotMap } from "@/components/shot-map";
 import { ShotZones } from "@/components/shot-zones";
 import { SimilarPlayers } from "@/components/similar-players";
 import { type Comparison, SourceComparison } from "@/components/source-comparison";
-import { type Profile, type RecentGame, useApi } from "@/lib/api";
-import { num, pct } from "@/lib/format";
+import { type GameRow, type Profile, type RecentGame, useApi } from "@/lib/api";
+import { ageLabel, num, parseDecimal, pct, signedPct } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 interface PlayerDetail {
@@ -39,6 +40,12 @@ interface PlayerDetail {
   hit_rates: HitRate[];
   comparison: Comparison | null;
   opponent: string | null;
+  /** O que cada time cede por jogo neste mercado; rank 1 = cede mais. */
+  defenses: Record<string, { allowed: number; last10: number; rank: number; vs_league: number }>;
+  /** Desfalques dos dois times no jogo de hoje. */
+  injuries: GameRow["injuries"];
+  /** null = sem boletim válido. */
+  injury_updated_at: string | null;
 }
 
 interface HitRate {
@@ -56,11 +63,12 @@ const WINDOW_SIZE: Record<string, number | null> = { L5: 5, L10: 10, L15: 15, L3
 export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerId: number; initialMarket?: string }) {
   const [market, setMarket] = useState(initialMarket);
   const [lineText, setLineText] = useState("");
+  const [oddsText, setOddsText] = useState("");
   const [windowKey, setWindowKey] = useState("L15");
   const [filters, setFilters] = useState(NO_FILTERS);
   const [chosenDefense, setChosenDefense] = useState<string | null>(null);
-  const parsedLine = Number(lineText.replace(",", "."));
-  const line = lineText && Number.isFinite(parsedLine) ? parsedLine : null;
+  const line = parseDecimal(lineText, 2);
+  const odds = parseDecimal(oddsText, 3) ?? 0;
   const query = `/api/players/${playerId}?market=${market}${line !== null ? `&line=${line}` : ""}${filterQuery(filters)}`;
   const { data, error, loading, reload } = useApi<PlayerDetail>(query);
 
@@ -74,6 +82,7 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
   const shown = size == null ? data.games : data.games.slice(-size);
   const selected = data.hit_rates.find((r) => r.window === windowKey);
   const seasonRate = data.hit_rates.find((r) => r.window === "Temporada");
+  const allowed = defense ? data.defenses?.[defense] : undefined; // `?.`: API aberta antes da atualização não manda o campo
   const historyLabel = filterQuery(filters) ? "Jogos do recorte" : "Temporada";
 
   return (
@@ -84,15 +93,10 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
           <h2 className="text-xl font-semibold">{data.player_name}</h2>
           {data.opponent && <p className="text-xs text-muted-foreground">Jogo de hoje contra {data.opponent}</p>}
         </div>
-        <div className="flex flex-wrap gap-2">
-          <input
-            value={lineText}
-            onChange={(e) => setLineText(e.target.value)}
-            inputMode="decimal"
-            placeholder="Linha da casa"
-            aria-label="Linha da casa"
-            className="w-32 rounded-lg border border-input bg-background px-3 py-1.5 text-sm"
-          />
+        <div className="flex w-72 items-start gap-2">
+          <DecimalField label="Linha da sua casa" value={lineText} onChange={setLineText} error={lineText && line === null ? "Digite um número, como 28,5." : null} />
+          <DecimalField label="Odd da sua casa" value={oddsText} onChange={setOddsText}
+            error={oddsText && odds <= 1 && !/^1[.,]?$/.test(oddsText.trim()) ? "Digite uma odd maior que 1, como 1,87." : null} />
         </div>
       </div>
 
@@ -104,7 +108,8 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
             aria-checked={market === key}
             onClick={() => {
               setMarket(key);
-              setLineText(""); // a linha digitada vale só para o mercado em que foi digitada
+              setLineText(""); // a linha e a odd digitadas valem só para o mercado em que foram digitadas
+              setOddsText("");
             }}
             className={cn(
               "rounded-lg px-3 py-1.5 text-sm transition-colors",
@@ -148,6 +153,12 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
           <h3 className="text-sm font-semibold">Hit rate contra a linha {num(rateLine)}</h3>
           <p className="text-xs text-muted-foreground">Frequência observada nos jogos passados, não probabilidade. Clique numa janela para filtrar o gráfico.</p>
         </div>
+        {odds > 1 && (
+          <p className="text-sm" role="status">
+            A odd {num(odds, 2)} empata com <strong className="tabular">{pct(1 / odds)}</strong> de acerto.
+            {p && ` Nesta linha, o modelo dá ${pct(p.over)} para o Over e ${pct(p.under)} para o Under.`}
+          </p>
+        )}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-5" role="radiogroup" aria-label="Janela de jogos">
           {data.hit_rates.map((r) => {
             const share = r.games ? r.over / r.games : null;
@@ -224,12 +235,51 @@ export function PlayerDetailPanel({ playerId, initialMarket = "pts" }: { playerI
             </option>
           ))}
         </select>
-        <span className="text-xs text-muted-foreground">Vale para zonas, tipos de jogada e jogadores semelhantes.</span>
+        <span className="text-xs text-muted-foreground">Vale para a defesa no mercado, zonas, tipos de jogada e jogadores semelhantes.</span>
       </label>
+
+      {allowed && (
+        <div className="space-y-2">
+          <h3 className="text-sm font-semibold">{data.market_label} que {defense} cede</h3>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <StatTile label="Por jogo" value={num(allowed.allowed)} />
+            <StatTile label="Últimos 10 jogos" value={num(allowed.last10)} />
+            <StatTile label="Contra a média da liga" value={signedPct(allowed.vs_league)} />
+            <StatTile label="Posição" value={`${allowed.rank}º`} detail="1º é quem mais cede; time todo, não por posição" />
+          </div>
+        </div>
+      )}
+
+      {data.opponent && (
+        <div className="space-y-2">
+          <h3 className="text-sm font-semibold">Lesões no jogo de hoje</h3>
+          {!data.injury_updated_at ? (
+            <p className="text-sm text-muted-foreground">Sem boletim válido agora. Isso não quer dizer que todos estão bem.</p>
+          ) : (
+            <>
+              {data.injuries.length === 0 && <p className="text-sm text-muted-foreground">Ninguém fora ou em dúvida no boletim.</p>}
+              <ul className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
+                {data.injuries.map((i) => (
+                  <li key={`${i.team}-${i.player}`} className={cn("flex justify-between gap-3", i.player === data.player_name && "font-semibold")}>
+                    <span>{i.player} <span className="text-xs text-muted-foreground">{i.team}</span></span>
+                    <span className={i.status === "Fora" ? "text-negative" : "text-grade-moderate"}>{i.status}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-muted-foreground">Boletim {ageLabel(data.injury_updated_at)}. Muda até a hora do jogo.</p>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="space-y-2">
         <h3 className="text-sm font-semibold">Zonas de arremesso</h3>
         <ShotZones playerId={data.player_id} opponent={defense} />
+      </div>
+
+      <div className="space-y-2 border-t border-border pt-4">
+        <h3 className="text-sm font-semibold">{market === "fg3m" ? "Mapa de arremessos de 3" : "Mapa de arremessos"}</h3>
+        <ShotMap playerId={data.player_id} threes={market === "fg3m"} />
       </div>
 
       <div className="space-y-2 border-t border-border pt-4">

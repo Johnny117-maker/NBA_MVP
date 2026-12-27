@@ -52,6 +52,40 @@ def add_shot_value(shots: pd.DataFrame) -> pd.DataFrame:
     return data
 
 
+# Vale o primeiro que combinar: "Turnaround Hook Shot" é gancho, não giro.
+SHOT_KINDS = (
+    ("Enterrada", "dunk"),
+    ("Bandeja", "layup"),
+    ("Floater ou gancho", "hook|float"),
+    ("Step back", "step back"),
+    ("Pull-up", "pull-?up"),
+    ("Giro ou fadeaway", "fade|turnaround"),
+    ("Em movimento", "running|driving"),
+    ("Jump shot", "jump"),
+)
+
+
+def shot_types(
+    shots: pd.DataFrame, league: pd.DataFrame, threes: bool = False
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Arremessos com `kind` e `points` (só os de 3, com `threes`) e o acerto por tipo contra a liga.
+
+    `league`: tentativas e acertos por `action_type` e `shot_type` (`read_shot_type_totals`).
+    """
+
+    def label(data: pd.DataFrame) -> pd.DataFrame:
+        kinds = [data["action_type"].str.contains(p, case=False) for _, p in SHOT_KINDS]
+        data = add_shot_value(data).rename(columns={"shot_value": "points"})
+        data["kind"] = np.select(kinds, [name for name, _ in SHOT_KINDS], default="Outro")
+        return data.loc[data["points"].eq(3)] if threes else data
+
+    keys = ["kind", "points"]
+    shots, totals = label(shots), label(league).groupby(keys)[["attempts", "makes"]].sum()
+    league_pct = (totals["makes"] / totals["attempts"]).rename("league_fg_pct")
+    types = shots.groupby(keys)["shot_made"].agg(attempts="size", makes="sum").join(league_pct)
+    return shots, types.sort_values("attempts", ascending=False).reset_index()
+
+
 def zone_summary(shots: pd.DataFrame) -> pd.DataFrame:
     """Agrupa arremessos por zona: volume, eficiência e pontos por tentativa.
 

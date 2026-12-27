@@ -63,8 +63,18 @@ PLAYER_ROW = {"player_id", "player_name", "team", "games"}
 # web/src/components/player-detail.tsx — PlayerDetail
 PLAYER_DETAIL = {
     "player_id", "player_name", "team", "market", "market_label", "markets", "profile", "projection",
-    "hit_rates", "comparison", "opponent", "games", "filter_options",
+    "hit_rates", "comparison", "opponent", "games", "filter_options", "defenses", "injuries",
+    "injury_updated_at",
 }  # fmt: skip
+DEFENSE = {"allowed", "last10", "rank", "vs_league"}
+# web/src/app/painel/page.tsx — Panel e PanelRow
+PANEL = {"rows", "highlights", "data_status"}
+PANEL_ROW = {
+    "player_id", "player_name", "team", "matchup", "opponent", "injury_status", "market", "market_label",
+    "line", "sides", "values", "mean", "over", "under", "defense",
+}  # fmt: skip
+# web/src/components/shot-map.tsx — ShotMapData
+SHOT_MAP = {"season", "last_game", "shots", "types"}
 PLAYER_PROJECTION = {
     "mean", "minutes", "line", "line_source", "over", "under", "raw_over", "low", "high", "model",
 }  # fmt: skip
@@ -217,7 +227,19 @@ def test_contrato_de_jogadores_e_times(client):  # noqa: F811
     assert detail["comparison"]["sides"]
     for row in detail["comparison"]["sides"].values():
         _has(row, COMPARISON_SIDE, "Comparison.sides")
+    for row in detail["defenses"].values():
+        _has(row, DEFENSE, "PlayerDetail.defenses")
     _has(client.get("/api/players/1/shots").json(), SHOTS, "ShotZones")
+    _has(client.get("/api/players/1/shot-map").json(), SHOT_MAP, "ShotMapData")
+    panel = client.get("/api/props/panel").json()
+    _has(panel, PANEL, "Panel")
+    _data_status(panel["data_status"])
+    assert panel["rows"] and panel["highlights"].keys() == {"Over", "Under"}
+    for row in panel["rows"]:
+        _has(row, PANEL_ROW, "PanelRow")
+        _has(row["defense"], DEFENSE, "PanelRow.defense")
+        for side in row["sides"].values():
+            _has(side, {"odds", "bookmaker", "hit_probability"}, "PanelRow.sides")
     leaders = client.get("/api/players/leaders", params={"market": "pts", "min_games": 5, "limit": 40}).json()
     assert leaders
     for row in leaders:

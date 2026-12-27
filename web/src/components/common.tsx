@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertTriangle, CircleCheck, CircleSlash, Database, RefreshCw, Search } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 
 import type { ApiError, DataStatus } from "@/lib/api";
 import { ageLabel, shortDate } from "@/lib/format";
@@ -62,6 +62,26 @@ export function PlayerSearch({ value, onChange }: { value: string; onChange: (va
         className="w-56 rounded-lg border border-input bg-card py-1.5 pr-3 pl-8 text-sm"
       />
     </label>
+  );
+}
+
+export function DecimalField({ label, value, error, onChange }: { label: string; value: string; error: string | null; onChange: (value: string) => void }) {
+  const id = useId();
+  return (
+    <div className="flex-1 text-sm">
+      <label htmlFor={id} className="text-xs text-muted-foreground">{label}</label>
+      <input
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        inputMode="decimal"
+        autoComplete="off"
+        aria-invalid={Boolean(error)}
+        aria-describedby={error ? `${id}-erro` : undefined}
+        className="mt-1 w-full rounded-lg border border-input bg-background px-3 py-1.5"
+      />
+      {error && <p id={`${id}-erro`} className="mt-1 text-xs text-negative">{error}</p>}
+    </div>
   );
 }
 
