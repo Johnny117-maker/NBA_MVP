@@ -84,6 +84,7 @@ Abra http://localhost:3000.
 |---|---|---|
 | `NBA_ODDS_API_KEY` | API | Chave da The Odds API. **Sem ela, nenhuma odd é exibida**: os cards mostram “odd indisponível”, sem EV nem edge, e nenhum palpite passa de “Sem vantagem estatística”. |
 | `NBA_SPORTSGAMEODDS_KEY` | API | Opcional: chave da SportsGameOdds, a segunda fonte de odds. Traz cestas de 3, PRA, roubos e tocos na mesma “Consultar odds”. Estes mercados ficam em observação: aparecem no quadro e no Painel Props, mas não entram nas indicações nem nos registros automáticos. Também é a reserva de pontos, rebotes e assistências nos jogos em que a The Odds API falhar (sem crédito, por exemplo). |
+| `NBA_PINNACLE_PROPS_KEY` | API e tarefa diária | Opcional (`pinnacle_props_key` em `.streamlit/secrets.toml`): chave grátis do RapidAPI com o preço final da Pinnacle. No dia seguinte aos jogos, até 2 pedidos por dia, grava o preço nos palpites automáticos; o Bet Tracker mostra o retorno esperado contra ele. Só mede, não muda os palpites. |
 | `NBA_TRACKER_PATH` | API | Banco do Bet Tracker (padrão `data/bet_tracker.sqlite`). |
 | `NBA_WEB_ORIGINS` | API | Origens liberadas no CORS e as únicas aceitas em escritas (POST, PATCH, DELETE), separadas por vírgula (padrão `http://localhost:3000,http://127.0.0.1:3000`). |
 | `NEXT_PUBLIC_API_URL` | web | Endereço da API (padrão `http://localhost:8000`). |

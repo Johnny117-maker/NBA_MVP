@@ -74,7 +74,8 @@ CREATE TABLE IF NOT EXISTS bets (
     settled_at TEXT,
     origin TEXT,
     closing_fair REAL,
-    closing_minutes INTEGER
+    closing_minutes INTEGER,
+    pinnacle_fair REAL
 );
 """
 
@@ -102,7 +103,12 @@ def connect(path: str | Path) -> Iterator[sqlite3.Connection]:
         connection.row_factory = sqlite3.Row
         connection.executescript(_SCHEMA + _SNAPSHOT_TABLE + _SNAPSHOT_INDEX)
         existing = {row["name"] for row in connection.execute("PRAGMA table_info(bets)")}
-        for name, kind in (("origin", "TEXT"), ("closing_fair", "REAL"), ("closing_minutes", "INTEGER")):
+        for name, kind in (
+            ("origin", "TEXT"),
+            ("closing_fair", "REAL"),
+            ("closing_minutes", "INTEGER"),
+            ("pinnacle_fair", "REAL"),
+        ):
             if name not in existing:  # bancos de antes da coluna
                 connection.execute(f"ALTER TABLE bets ADD COLUMN {name} {kind}")
         if "line" not in _snapshot_key(connection):
@@ -432,6 +438,7 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
             "cumulative": [],
             "clv": None,
             "without_close": 0,
+            "pinnacle": None,
         }
     data = bets.copy()
     by_kind = {kind: _group_metrics(rows) for kind, rows in data.groupby("kind")}
@@ -485,6 +492,19 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
             if len(fair)
             else None
         )
+    # Retorno esperado se a chance real for a do fechamento da Pinnacle (`pinnacle_close`); só automáticas.
+    sharp = data.loc[data["pinnacle_fair"].notna()]
+    pinnacle: dict[str, Any] | None = None
+    if len(sharp):
+        from ..ml.registry import cluster_bootstrap
+
+        value = sharp["odds"] * sharp["pinnacle_fair"] - 1
+        pinnacle = {
+            "bets": int(len(sharp)),
+            "games": int(sharp["game_key"].nunique()),
+            "average": float(value.mean()),
+            "ci95": cluster_bootstrap(value.to_numpy(float), sharp["game_key"].to_numpy()),
+        }
     return {
         "by_kind": by_kind,
         "by_market": by_market,
@@ -493,6 +513,7 @@ def metrics(bets: pd.DataFrame, focus: str | None = None) -> dict:
         "cumulative": cumulative,
         "clv": clv,
         "without_close": int(without_close.sum()),
+        "pinnacle": pinnacle,
     }
 
 

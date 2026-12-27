@@ -11,6 +11,7 @@ abaixo. Esta lista só relaciona o que o código acessa; **não** é uma conclus
 | balldontlie, API-Sports, RapidAPI NBA, The Odds API, SportsGameOdds | `src/provider_settings.py`, `src/ui/live.py` | Só se você usar chaves próprias; termos do plano contratado. A versão online não usa chaves |
 | PropLab (`nbaproplab.com`) | `src/betting/external_picks.py` | Os termos proíbem scrapers, bots e reproduzir o conteúdo; o `robots.txt` e o `llms.txt` deles liberam o JSON público usado aqui. Uso pessoal, com cache de 30 min. Antes de publicar o app, peça autorização |
 | LazyEdge (`api.lazyedge.net`) | `src/betting/external_picks.py` | MCP grátis sem chave, até 30 consultas por minuto; pede crédito ao citar os números e proíbe redistribuir os dados |
+| Props da Pinnacle no RapidAPI (`sports-betting-odds-arbitrage-api`) | `src/betting/pinnacle_close.py` | Só com chave própria; plano grátis de 500 pedidos por mês, até 2 por dia aqui. As respostas ficam em `data/analyses/pinnacle_props`, fora do Git; confira a redistribuição antes de publicar |
 | GitHub (Releases e Actions) | `data-refresh.yml`, `daily-picks.yml` | Limites de uso do Actions e de armazenamento de Releases para repositórios públicos |
 | Streamlit Community Cloud | publicação do app | Termos do serviço e regras para apps públicos |
 

@@ -22,10 +22,10 @@ from ..daily_games import EASTERN
 from ..data_quality import bulletin_usable
 from ..entity_ids import normalized_name
 from ..injuries import injury_snapshot
-from ..live_providers import team_code
+from ..live_providers import ApiKeys, team_code
 from ..live_store import called_off_games, game_kickoffs, get_state, read_live_games, set_state
 from ..live_types import LiveGame, utc_now
-from . import grading
+from . import grading, pinnacle_close
 from .backtest import calibrate_over, fit_calibration, probability_backtest
 from .markets import (
     PROP_MARKETS,
@@ -803,13 +803,15 @@ def build_board(
     }
 
 
-def settle_tracker(db_path: str | Path, tracker_path: str | Path, today: str) -> int:
-    """Preenche a odd de fechamento e liquida as apostas de dias encerrados. Devolve quantas liquidou."""
+def settle_tracker(
+    db_path: str | Path, tracker_path: str | Path, today: str, keys: ApiKeys | None = None
+) -> int:
+    """Preenche os fechamentos e liquida as apostas de dias encerrados. Devolve quantas liquidou."""
     context = load_context(db_path)
     if context["history"].empty:
         return 0
     fill_closing_odds(tracker_path, game_kickoffs(db_path))
-    return settle_bets(
+    settled = settle_bets(
         tracker_path,
         context["history"],
         context["team_table"],
@@ -817,6 +819,8 @@ def settle_tracker(db_path: str | Path, tracker_path: str | Path, today: str) ->
         context["player_aliases"],
         called_off_games(db_path, today),
     )
+    pinnacle_close.fill(db_path, tracker_path, today, keys)
+    return settled
 
 
 def _team_brief(row: dict | None) -> dict | None:

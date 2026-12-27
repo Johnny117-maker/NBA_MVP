@@ -31,4 +31,5 @@ def load_api_keys(provided: Mapping | None = None) -> ApiKeys:
         value("odds_api_key", "NBA_ODDS_API_KEY"),
         value("balldontlie_plan", "NBA_BDL_PLAN", "free"),
         value("sportsgameodds_key", "NBA_SPORTSGAMEODDS_KEY"),
+        value("pinnacle_props_key", "NBA_PINNACLE_PROPS_KEY"),
     )

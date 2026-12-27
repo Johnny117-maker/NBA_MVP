@@ -644,7 +644,7 @@ def _settle_finished() -> int:
     """
     today = service.today_et().isoformat()
     tracking.settle_from_database(db_path(), today, tracking.predictions_path(tracker_path()))
-    return service.settle_tracker(db_path(), tracker_path(), today)
+    return service.settle_tracker(db_path(), tracker_path(), today, load_api_keys())
 
 
 def _selected_bets(
