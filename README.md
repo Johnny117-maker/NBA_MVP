@@ -102,6 +102,7 @@ Os dados ficam em `data/` (banco SQLite `data/nba.db`, que **não** é versionad
 | `python scripts/collect_history.py` | Coleta de histórico de temporadas |
 | `python scripts/retrain_models.py` | Retreina os modelos; `make retrain` |
 | `python scripts/audit_models.py` | Auditoria de modelos contra jogos ainda não vistos |
+| `python scripts/recheck_picks.py` | Repete nos dias novos (desde 27/12/2026) os cortes de palpites já fixados: indicações, Over/Under, estrelas e confrontos; só leitura |
 | `python scripts/ml_train.py` | Motor de aprendizado: walk-forward, critérios de promoção e registro de modelos ([docs/ML_MOTOR.md](docs/ML_MOTOR.md)) |
 
 ## Testes e qualidade
