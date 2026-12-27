@@ -2,7 +2,7 @@
 
 import { CheckCheck, Trash2, X } from "lucide-react";
 import { useRef, useState } from "react";
-import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Disclaimer, EmptyState, ErrorState, LoadingGrid, PageHeader, Section, StatTile } from "@/components/common";
 import { api, type ApiError, useApi } from "@/lib/api";
@@ -94,7 +94,8 @@ export default function TrackerPage() {
   });
   const m = metrics.data;
   const g = m?.by_kind[kind];
-  const kindLabel = KINDS.find(([k]) => k === kind)?.[1];
+  const [, kindLabel, kindColor] = KINDS.find(([k]) => k === kind) ?? KINDS[0];
+  const curve = (m?.cumulative ?? []).filter((c) => c.kind === kind);
   const rows = (bets.data ?? []).filter((b) => b.kind === kind && (!player || b.selection === player));
   // API aberta antes de uma atualização ignora os filtros e devolve tudo: melhor avisar do que mostrar o recorte errado.
   const ignored = !bets.loading && !bets.error && (bets.data ?? []).some((b) =>
@@ -173,24 +174,27 @@ export default function TrackerPage() {
         )
       )}
 
-      {m && m.cumulative.length > 0 && (
-        <Section title="Lucro acumulado" hint="em unidades, por número de apostas liquidadas">
-          <div className="h-64 rounded-xl border border-border bg-card p-3">
-            <ResponsiveContainer>
-              <LineChart margin={{ top: 8, right: 12, bottom: 0, left: -10 }}>
-                <CartesianGrid stroke="var(--border)" />
-                <XAxis type="number" dataKey="n" allowDecimals={false} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} />
-                <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} />
-                <Tooltip contentStyle={{ background: "var(--popover)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} formatter={(v) => money(Number(v))} labelFormatter={(n) => `Aposta ${n}`} />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                {KINDS.map(([k, label, color]) => {
-                  const data = m.cumulative.filter((c) => c.kind === k);
-                  return data.length ? <Line key={k} data={data} dataKey="profit" name={label} stroke={color} strokeWidth={2} dot={false} isAnimationActive={false} /> : null;
-                })}
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-          <p className="text-xs text-muted-foreground">Com poucas dezenas de apostas, a variação é dominada pela sorte. Compare o lucro com o EV médio na entrada e com o CLV.</p>
+      {g && (
+        <Section title={`Lucro acumulado · ${kindLabel}`} hint="em unidades, por número de apostas liquidadas">
+          {curve.length > 0 ? (
+            <>
+              <div className="h-64 rounded-xl border border-border bg-card p-3">
+                <ResponsiveContainer>
+                  <LineChart data={curve} margin={{ top: 8, right: 12, bottom: 0, left: -10 }}>
+                    <CartesianGrid stroke="var(--border)" />
+                    <XAxis type="number" dataKey="n" allowDecimals={false} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} />
+                    <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} />
+                    <Tooltip contentStyle={{ background: "var(--popover)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12 }} formatter={(v) => money(Number(v))} labelFormatter={(n) => `Aposta ${n}`} />
+                    {/* Um ponto só não forma linha: sem a bolinha o gráfico pareceria vazio. */}
+                    <Line dataKey="profit" name={kindLabel} stroke={kindColor} strokeWidth={2} dot={curve.length === 1} isAnimationActive={false} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+              <p className="text-xs text-muted-foreground">Com poucas dezenas de apostas, a variação é dominada pela sorte. Compare o lucro com o EV médio na entrada e com o CLV.</p>
+            </>
+          ) : (
+            <EmptyState title={`Nenhuma aposta liquidada em “${kindLabel}”${filters ? " com esses filtros" : ""}`} />
+          )}
         </Section>
       )}
 
