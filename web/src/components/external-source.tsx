@@ -1,9 +1,10 @@
 "use client";
 
 import { ExternalLink } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 
 import { Disclaimer, EmptyState, ErrorState, LoadingGrid, PageHeader, Section, StatTile } from "@/components/common";
+import { DateTypeFilter, NO_FILTER } from "@/components/date-type-filter";
 import { useApi } from "@/lib/api";
 import { dash, money, num, pct, shortDate, signed, signedPct } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -21,12 +22,13 @@ interface Game {
   total_side: string; total_line: number | null; total_status: string | null;
 }
 interface SourceReport {
-  name: string; url: string; error: string | null; season: Summary; daily: Day[];
+  name: string; url: string; error: string | null; exchange_fee: number | null; season: Summary; daily: Day[];
   tables: { title: string; hint?: string; rows: Row[] }[]; picks: ExternalPick[]; games: Game[];
 }
 
 export const tone = (value: number) => (value >= 0 ? "text-positive" : "text-negative");
 export const card = "overflow-x-auto rounded-xl border border-border bg-card";
+const PAGE = 200; // linhas por vez: o LazyEdge tem milhares
 const cell = "px-3 py-2 text-right";
 const row = "border-b border-border/60 last:border-0";
 
@@ -68,21 +70,37 @@ function Breakdown({ rows }: { rows: Row[] }) {
   );
 }
 
-function PickTable({ picks }: { picks: ExternalPick[] }) {
-  const closed = picks.filter((p) => p.status === "ganha" || p.status === "perdida");
-  const profit = closed.reduce((sum, p) => sum + (p.profit ?? 0), 0);
+/** `fee`: taxa sobre preço × chance de perder dos mercados de previsão; `null` = odd de casa de aposta. */
+function PickTable({ picks, fee }: { picks: ExternalPick[]; fee: number | null }) {
+  const [filter, setFilter] = useState(NO_FILTER);
+  const [limit, setLimit] = useState(PAGE);
+  const { start, end, types } = filter;
+  const options = [...new Set(picks.map((p) => p.market))].sort().map((name) => [name, name] as const);
+  const rows = picks.filter((p) => (!start || p.date >= start) && (!end || p.date <= end) && (!types.length || types.includes(p.market)));
+  const closed = rows.filter((p) => p.status === "ganha" || p.status === "perdida");
+  const wins = closed.filter((p) => p.status === "ganha").length;
+  const paid = closed.filter((p) => p.odds != null && p.profit != null);
+  const profit = paid.reduce((sum, p) => sum + (p.profit ?? 0), 0);
+  const roi = paid.length ? profit / paid.length : null;
+  const even = paid.length ? paid.reduce((sum, p) => sum + 1 / (p.odds ?? 1), 0) / paid.length : null;
+  const net = fee != null && roi != null && even != null ? roi - fee * (1 - even) : null;
   const chance = picks.some((p) => p.probability != null);
   return (
     <>
-      <p className="text-sm text-muted-foreground">
-        {num(picks.length, 0)} guardados · {num(closed.length, 0)} fechados · {num(closed.filter((p) => p.status === "ganha").length, 0)} acertos
-        {closed.length > 0 && <> · <span className={tone(profit)}>{money(profit)} unid.</span></>}
-      </p>
-      <div className={cn(card, "max-h-160 overflow-y-auto")}>
+      <DateTypeFilter value={filter} onChange={setFilter} options={options} />
+      <div className={cn("grid grid-cols-2 gap-3", fee != null ? "lg:grid-cols-5" : "lg:grid-cols-4")}>
+        <StatTile label="Palpites guardados" value={num(rows.length, 0)} detail={`${num(closed.length, 0)} fechados`} />
+        <StatTile label="Acerto" value={pct(closed.length ? wins / closed.length : null)} detail={even != null ? `empata com ${pct(even)}` : undefined} />
+        <StatTile label="Lucro (unidades)" value={money(paid.length ? profit : null)} detail="1 unidade por palpite" tone={paid.length ? (profit >= 0 ? "positive" : "negative") : undefined} />
+        <StatTile label="Retorno" value={signedPct(roi)} detail="lucro ÷ total apostado" tone={roi != null ? (roi >= 0 ? "positive" : "negative") : undefined} />
+        {fee != null && <StatTile label="Retorno com a taxa" value={signedPct(net)} detail="estimativa" tone={net != null ? (net >= 0 ? "positive" : "negative") : undefined} />}
+      </div>
+      {!rows.length && <EmptyState title="Nenhum palpite com esses filtros">Mude a data ou o tipo de aposta.</EmptyState>}
+      <div className={cn(card, "max-h-160 overflow-y-auto", !rows.length && "hidden")}>
         <table className="tabular w-full text-sm">
           <Heads labels={["Palpite", "Data", "Grupo", ...(chance ? ["Chance"] : []), "Odd", "Fez", "Status", "Lucro"]} />
           <tbody>
-            {picks.map((p) => (
+            {rows.slice(0, limit).map((p) => (
               <tr key={`${p.date}|${p.selection}|${p.market}|${p.side}|${p.line}`} className={row}>
                 <td className="px-3 py-2">
                   <span className="font-medium">{p.selection}</span>{" "}
@@ -100,6 +118,11 @@ function PickTable({ picks }: { picks: ExternalPick[] }) {
           </tbody>
         </table>
       </div>
+      {rows.length > limit && (
+        <button type="button" onClick={() => setLimit(limit + PAGE)} className="rounded-lg border border-border bg-card px-3 py-2 text-sm hover:bg-accent">
+          Mostrar mais ({num(limit, 0)} de {num(rows.length, 0)})
+        </button>
+      )}
     </>
   );
 }
@@ -150,7 +173,7 @@ export function ExternalSourcePage({ source, title, description, picksNote, chil
 
           <Section title="Palpite por palpite">
             <p className="text-xs text-muted-foreground">{picksNote}</p>
-            {data.picks.length > 0 ? <PickTable picks={data.picks} /> : <EmptyState title="Nenhum palpite guardado ainda" />}
+            {data.picks.length > 0 ? <PickTable picks={data.picks} fee={data.exchange_fee} /> : <EmptyState title="Nenhum palpite guardado ainda" />}
           </Section>
 
           {data.games.length > 0 && (

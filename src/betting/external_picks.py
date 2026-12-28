@@ -9,8 +9,10 @@ Conferido em 2026-12-27 com os box scores do banco: 72 de 72 resultados do PropL
 LazyEdge batem.
 
 Palpite por palpite, só o que elas abrem de graça fica guardado, dia a dia: do PropLab, o quadro do dia e o
-anterior, mais os Premium recentes; do LazyEdge, os props do jogo grátis do dia e os palpites de vencedor,
-spread e total de todos os jogos. Os outros props do LazyEdge só existem como total por noite e por tipo.
+anterior, mais os Premium recentes; do LazyEdge, os props do jogo grátis do dia, os palpites de vencedor,
+spread e total de todos os jogos e, a partir do dia seguinte, os props de todos os jogos desde 16/11/2026
+(arquivos públicos de lazyedge.net/proof, fechados minutos antes de cada jogo). De 21/10 a 15/11 os props só
+existem como total por noite e por tipo.
 """
 
 from __future__ import annotations
@@ -19,12 +21,13 @@ import json
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import requests
 
+from ..daily_games import EASTERN
 from ..entity_ids import normalized_name
 from ..live_providers import FeedClient, ProviderError, team_code
 from ..live_store import cache_get, cache_put, get_state, set_state
@@ -35,10 +38,13 @@ from .odds_feed import _decimal
 PROPLAB_URL = "https://nbaproplab.com/api/v1"
 LAZYEDGE_URL = "https://api.lazyedge.net/v1/mcp"
 LAZYEDGE_GAMES_URL = "https://lazyedge.net/data/nba-results.csv"
+LAZYEDGE_SEALS_URL = "https://api.lazyedge.net/api/proof"
 AGENT = {"User-Agent": "mcp-client/1.0"}
 CACHE_SECONDS = 1800
 LAZYEDGE_STATE = "external:lazyedge"
 LAZYEDGE_DAYS_PER_VISIT = 25  # sem chave, eles aceitam 30 consultas por minuto
+EMPTY_SEALS_STATE = "external:lazyedge:empty_seals"  # arquivos lidos que não trazem prop nenhum
+SEALS_PER_VISIT = 12  # uma noite tem até 11 arquivos
 PICKS_STATE = "external:picks:"  # + fonte: {dia: {chave: palpite}}
 # Taxa de quem aceita o preço, por contrato: 5% × preço × (1 − preço) na Polymarket (esportes) e 7% na Kalshi.
 # Vista em 2026-12-27; vale a menor das duas, para não exagerar o desconto.
@@ -260,6 +266,92 @@ def lazyedge_days(db_path: str | Path, first: str, today: date) -> tuple[list[di
     return days, f"sem resposta para {len(failed)} dia(s), o mais recente {max(failed)}" if failed else None
 
 
+def _lazyedge_pick(
+    day: str, matchup: str, r: dict, side: str, price: float | None, chance: float, group: str
+) -> dict:
+    market = LAZYEDGE_MARKETS.get(r["stat"])
+    return {
+        "date": day,
+        "selection": r["player"],
+        "team": team_code(r["team"]),
+        "matchup": matchup,
+        "stat": market,
+        "market": _label(market, r["stat"]),
+        "side": side,
+        "line": r["line"],
+        "odds": round(1 / price, 4) if price else None,
+        "group": group,
+        "probability": chance,
+        "status": "pendente",
+        "value": None,
+    }
+
+
+def _sealed_picks(day: str, game: dict) -> list[dict]:
+    """O que entra no registro deles: a linha mais perto de 50 centavos de cada jogador em pontos, rebotes e
+    assistências, no lado que eles acham mais provável, ao preço médio entre compra e venda, sem taxa."""
+    main: dict[tuple[str, str], dict] = {}
+    for r in sorted(game["props"], key=lambda r: (round(abs((r["market_over"] or 0) - 0.5), 4), r["line"])):
+        if r["stat"] in ("pts", "reb", "ast") and r["market_over"] and r["p_over"] is not None:
+            main.setdefault((r["player"], r["stat"]), r)
+    picks = []
+    for r in main.values():
+        over = r["p_over"] >= 0.5
+        price = r["market_over"] if over else 1 - r["market_over"]
+        # Mesma divisão do jogo grátis: o mercado concorda com o lado ou espera que ele perca.
+        group = "Esperado" if price >= 0.5 else "Alto risco"
+        chance = round(r["p_over"] if over else 1 - r["p_over"], 4)
+        matchup = f"{team_code(game['away'])} @ {team_code(game['home'])}"
+        picks.append(_lazyedge_pick(day, matchup, r, "Over" if over else "Under", price, chance, group))
+    return picks
+
+
+def lazyedge_sealed(client: FeedClient, db_path: str | Path, today: str) -> None:
+    """Guarda os props dos arquivos públicos ainda não lidos, só de dias encerrados. O que já foi lido fica
+    salvo mesmo que um arquivo falhe no meio."""
+
+    def eastern_day(moment: str) -> str:
+        return datetime.fromisoformat(moment).astimezone(EASTERN).date().isoformat()
+
+    index = client.get("LazyEdge", LAZYEDGE_SEALS_URL, headers=AGENT, ttl=CACHE_SECONDS)["seals"]
+    saved = get_state(db_path, PICKS_STATE + "lazyedge", {})
+    empty = get_state(db_path, EMPTY_SEALS_STATE, [])
+    # O número do arquivo fica no próprio palpite: se outro processo gravar por cima (tarefa diária e app ao
+    # mesmo tempo), o arquivo perdido volta a ser lido.
+    read = {p.get("seal") for picks in saved.values() for p in picks.values()} | set(empty)
+    new = [
+        int(s["id"])
+        for s in index
+        if s["sport"] == "NBA"
+        and s["open"]
+        and s["id"] not in read
+        and eastern_day(s["window_start"]) < today
+    ][:SEALS_PER_VISIT]
+    if not new:
+        return
+    try:
+        for seal in new:
+            games = client.get("LazyEdge", f"{LAZYEDGE_SEALS_URL}/{seal}/file", headers=AGENT)["games"]
+            found = False
+            for game in games:
+                day = eastern_day(game["start"])
+                picks = [pick | {"seal": seal} for pick in _sealed_picks(day, game)]
+                found = found or bool(picks)
+                # O número do arquivo é o que vale no registro: troca o do jogo grátis do mesmo prop.
+                sealed = {(p["selection"], p["market"]) for p in picks}
+                kept = {
+                    key: p
+                    for key, p in saved.get(day, {}).items()
+                    if (p["selection"], p["market"]) not in sealed
+                }
+                saved[day] = kept | {_pick_key(p): p for p in picks}
+            if not found:
+                empty.append(seal)
+    finally:
+        set_state(db_path, PICKS_STATE + "lazyedge", saved)
+        set_state(db_path, EMPTY_SEALS_STATE, empty)
+
+
 def lazyedge_picks(db_path: str | Path, today: str) -> dict[str, dict]:
     """Props do jogo grátis do dia, guardados com o último número antes do jogo. O resultado é o nosso box
     score: o LazyEdge não publica a nota palpite por palpite."""
@@ -267,21 +359,15 @@ def lazyedge_picks(db_path: str | Path, today: str) -> dict[str, dict]:
     if cache_get(db_path, PICKS_STATE + "lazyedge", CACHE_SECONDS) is None:
         rows = _lazyedge("nba_props", limit=60)  # o máximo deles; sem isso vêm só 25
         picks = [
-            {
-                "date": today,
-                "selection": r["player"],
-                "team": team_code(r["team"]),
-                "matchup": r["matchup"],
-                "stat": LAZYEDGE_MARKETS.get(r["stat"]),
-                "market": _label(LAZYEDGE_MARKETS.get(r["stat"]), r["stat"]),
-                "side": r["side"].capitalize(),
-                "line": r["line"],
-                "odds": round(1 / r["trading_at"], 4) if r["trading_at"] else None,
-                "group": LAZYEDGE_PARTS.get(r["part"], r["part"]),
-                "probability": r["our_chance"],
-                "status": "pendente",
-                "value": None,
-            }
+            _lazyedge_pick(
+                today,
+                r["matchup"],
+                r,
+                r["side"].capitalize(),
+                r["trading_at"],
+                r["our_chance"],
+                LAZYEDGE_PARTS.get(r["part"], r["part"]),
+            )
             for r in (rows if isinstance(rows, list) else [])  # sem jogo no dia, vem só um aviso
             if r["phase"] == "pregame" and "line" in r  # sem linha no mercado, é só projeção
         ]
@@ -370,6 +456,7 @@ def _load(
         with _LAZYEDGE_LOCK:
             daily, failure = lazyedge_days(db_path, first, today)
             errors += [failure] if failure else []
+            _attempt(errors, lazyedge_sealed, client, db_path, today.isoformat())
             picks = _attempt(errors, lazyedge_picks, db_path, today.isoformat())
     if picks is None:  # fonte fora do ar: vale o que já estava guardado
         picks = get_state(db_path, PICKS_STATE + source, {})
@@ -440,6 +527,7 @@ def source_report(db_path: str | Path, source: str, today: date) -> dict:
         tables = [*_lazyedge_tables(db_path, first), *([_game_table(games)] if games else [])]
     return SOURCES[source] | {
         "error": _error(errors),
+        "exchange_fee": EXCHANGE_FEE if source == "lazyedge" else None,
         "season": summary(daily),
         "daily": daily[::-1],
         "tables": tables,

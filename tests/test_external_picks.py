@@ -41,6 +41,27 @@ FREE = {
     "player": "Jake LaRavia", "team": "LAL", "matchup": "MEM @ LAL", "stat": "reb", "line": 5.5,
     "side": "under", "our_chance": 0.69, "trading_at": 0.625, "part": "expected to hit", "phase": "pregame",
 }  # fmt: skip
+SEALS = {"seals": [
+    {"id": 3, "sport": "NBA", "open": True, "window_start": "2026-12-28T00:00:00+00:00"},  # noite do dia 27
+    {"id": 2, "sport": "NFL", "open": True, "window_start": "2026-12-27T18:00:00+00:00"},
+    {"id": 1, "sport": "NBA", "open": True, "window_start": "2026-12-27T00:00:00+00:00"},  # noite do dia 26
+]}  # fmt: skip
+
+
+def _rung(player: str, stat: str, line: float, over: float, chance: float) -> dict:
+    return {
+        "player": player, "team": "LAL", "stat": stat, "line": line, "market_over": over, "p_over": chance,
+    }  # fmt: skip
+
+
+SEALED = {
+    "away": "MEM", "home": "LAL",
+    "props": [
+        _rung("Jake LaRavia", "reb", 3.5, 0.7, 0.8), _rung("Jake LaRavia", "reb", 5.5, 0.4, 0.25),
+        _rung("Austin Reaves", "pts", 24.5, 0.45, 0.6), _rung("Austin Reaves", "stl", 0.5, 0.5, 0.6),
+        _rung("Sem Preço", "pts", 9.5, None, 0.6),
+    ],
+}  # fmt: skip
 GAMES = """game_date,away_team,home_team,away_pts,home_pts,our_pick,our_pick_pct,pick_result,favorite_result,\
 spread_pick,spread_pick_line,spread_result,total_close,total_pick,total_result
 2026-12-25,SA,NY,93,91,SA,59,won,lost,NY,4.5,won,,over,
@@ -79,6 +100,11 @@ def sources(monkeypatch):
     def get(_self, _provider, url, **_kwargs):
         if url.endswith(".csv"):
             return pd.read_csv(StringIO(GAMES), dtype=str, keep_default_na=False)
+        if url == external_picks.LAZYEDGE_SEALS_URL:
+            return SEALS
+        if url.endswith("/file"):
+            seal = next(s for s in SEALS["seals"] if f"/{s['id']}/" in url)
+            return {"games": [SEALED | {"start": seal["window_start"]}]}
         return RECORD if url.endswith("track-record") else BOARD
 
     def post(_url, **kwargs):
@@ -250,3 +276,60 @@ def test_dia_guardado_sem_o_detalhe_por_tipo_e_buscado_de_novo(tmp_path, sources
     external_picks.lazyedge_days(db, "2026-12-25", date(2026, 12, 27))
     assert sources == ["2026-12-26"]
     assert "reb" in external_picks.get_state(db, external_picks.LAZYEDGE_STATE)["2026-12-26"]["stats"]
+
+
+def test_arquivo_publico_guarda_a_linha_principal_do_dia_encerrado(tmp_path, sources):
+    db, feed = tmp_path / "nba.db", FeedClient(tmp_path / "nba.db")
+    state = external_picks.PICKS_STATE + "lazyedge"
+    external_picks.lazyedge_picks(db, "2026-12-27")  # jogo grátis: LaRavia, rebotes, Under 5,5
+    external_picks.lazyedge_sealed(feed, db, "2026-12-27")
+    saved = external_picks.get_state(db, state)
+    assert [
+        (p["selection"], p["side"], p["line"], p["odds"], p["probability"], p["group"], p["matchup"])
+        for p in saved["2026-12-26"].values()
+    ] == [
+        ("Austin Reaves", "Over", 24.5, 2.2222, 0.6, "Alto risco", "MEM @ LAL"),
+        ("Jake LaRavia", "Under", 5.5, 1.6667, 0.75, "Esperado", "MEM @ LAL"),
+    ]
+    assert {p.get("seal") for p in saved["2026-12-27"].values()} == {None}  # a noite de hoje espera
+    free = next(iter(saved["2026-12-27"].values()))
+    saved["2026-12-27"]["cestas"] = free | {"market": "Cestas de 3"}  # o arquivo não traz: continua
+    external_picks.set_state(db, state, saved)
+    external_picks.lazyedge_sealed(feed, db, "2026-12-28")
+    tonight = external_picks.get_state(db, state)["2026-12-27"].values()
+    assert sorted((p["market"], p["odds"]) for p in tonight) == [
+        ("Cestas de 3", 1.6), ("Pontos", 2.2222), ("Rebotes", 1.6667),
+    ]  # fmt: skip
+
+
+def test_arquivo_que_falha_nao_perde_os_ja_lidos(tmp_path, sources, monkeypatch):
+    db, get = tmp_path / "nba.db", FeedClient.get
+
+    def broken(self, provider, url, **kwargs):
+        if "/1/file" in url:
+            raise ProviderError("LazyEdge: HTTP 503.")
+        return get(self, provider, url, **kwargs)
+
+    monkeypatch.setattr(FeedClient, "get", broken)
+    report = external_picks.source_report(db, "lazyedge", date(2026, 12, 28))
+    assert "HTTP 503" in report["error"]
+    assert {p["seal"] for p in report["picks"] if p["date"] == "2026-12-27"} == {3}
+
+
+def test_arquivo_sobrescrito_volta_a_ser_lido_e_o_vazio_nao(tmp_path, sources, monkeypatch):
+    db, feed, get, asked = tmp_path / "nba.db", FeedClient(tmp_path / "nba.db"), FeedClient.get, []
+
+    def counted(self, provider, url, **kwargs):
+        asked.append(url.split("/")[-2])
+        reply = get(self, provider, url, **kwargs)
+        return {"games": [reply["games"][0] | {"props": []}]} if "/1/file" in url else reply
+
+    monkeypatch.setattr(FeedClient, "get", counted)
+    external_picks.lazyedge_sealed(feed, db, "2026-12-28")
+    external_picks.lazyedge_sealed(feed, db, "2026-12-28")
+    assert [seal for seal in asked if seal.isdigit()] == ["3", "1"]  # cada um só uma vez
+    external_picks.set_state(
+        db, external_picks.PICKS_STATE + "lazyedge", {}
+    )  # outro processo gravou por cima
+    external_picks.lazyedge_sealed(feed, db, "2026-12-28")
+    assert [seal for seal in asked if seal.isdigit()] == ["3", "1", "3"]

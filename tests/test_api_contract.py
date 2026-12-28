@@ -385,7 +385,11 @@ def test_contrato_do_comparativo(client, monkeypatch):  # noqa: F811
     )
     # web/src/components/external-source.tsx — SourceReport, Row e ExternalPick
     page = client.get("/api/external-picks/proplab").json()
-    _has(page, {"name", "url", "error", "season", "daily", "tables", "picks", "games"}, "SourceReport")
+    _has(
+        page,
+        {"name", "url", "error", "exchange_fee", "season", "daily", "tables", "picks", "games"},
+        "SourceReport",
+    )
     _has(
         page["tables"][0]["rows"][0],
         {"label", "settled", "wins", "win_rate", "profit", "roi", "price", "roi_after_fee"},

@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Disclaimer, EmptyState, ErrorState, LoadingGrid, PageHeader, Section, StatTile } from "@/components/common";
+import { DateTypeFilter, NO_FILTER } from "@/components/date-type-filter";
 import { api, type ApiError, useApi } from "@/lib/api";
 import { money, num, pct, shortDate, signedPct } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -34,7 +35,7 @@ const KINDS = [
   ["automatico", "Automáticas", "var(--chart-3)"],
   ["todos_palpites", "Todos os palpites", "var(--chart-4)"],
 ] as const;
-const MARKETS = [["pts", "Pontos"], ["reb", "Rebotes"], ["ast", "Assistências"], ["outros", "Outros"]] as const;
+const MARKETS = [["pts", "Pontos"], ["reb", "Rebotes"], ["ast", "Assistências"], ["outros", "Outros", "Vencedor, handicap, total e os demais mercados"]] as const;
 const STATUS_TONE: Record<string, string> = { ganha: "text-positive", perdida: "text-negative", pendente: "text-muted-foreground", anulada: "text-grade-moderate", devolvida: "text-grade-moderate" };
 
 /** `onPick`: o nome vira botão e a tabela rola, porque lista todos os jogadores. */
@@ -76,9 +77,8 @@ function GroupTable<K extends string>({ title, hint, rows, labelKey, picked, onP
 
 export default function TrackerPage() {
   const [kind, setKind] = useState<string>("apostado");
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
-  const [markets, setMarkets] = useState<string[]>([]);
+  const [filter, setFilter] = useState(NO_FILTER);
+  const { start, end, types: markets } = filter;
   const [player, setPlayer] = useState<string | null>(null);
   const records = useRef<HTMLDivElement>(null);
   const filters = new URLSearchParams([...(start ? [["start", start]] : []), ...(end ? [["end", end]] : []), ...markets.map((k) => ["market", k])]).toString();
@@ -104,9 +104,7 @@ export default function TrackerPage() {
   const ignored = !bets.loading && !bets.error && (bets.data ?? []).some((b) =>
     (start && b.game_date < start) || (end && b.game_date > end) ||
     (markets.length > 0 && !markets.includes(MARKETS.some(([k]) => k === b.market) ? b.market : "outros")));
-  const clearFilters = () => { setStart(""); setEnd(""); setMarkets([]); };
   const pickPlayer = (name: string) => { setPlayer(name); records.current?.scrollIntoView({ behavior: "smooth", block: "start" }); };
-  const dateInput = "rounded-lg border border-input bg-card px-2.5 py-1 text-sm dark:scheme-dark";
 
   return (
     <>
@@ -120,29 +118,9 @@ export default function TrackerPage() {
       {(metrics.error || bets.error) && <ErrorState error={(metrics.error || bets.error)!} onRetry={reload} />}
       {metrics.loading && !m && <LoadingGrid rows={4} className="xl:grid-cols-4" />}
 
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-border bg-card px-4 py-3 text-sm">
-        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Data do jogo">
-          <span className="text-muted-foreground">Data</span>
-          <input type="date" aria-label="De" value={start} max={end || undefined} onChange={(e) => setStart(e.target.value)} className={dateInput} />
-          <span className="text-muted-foreground">até</span>
-          <input type="date" aria-label="Até" value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} className={dateInput} />
-        </div>
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Tipo de aposta">
-          <span className="mr-1 text-muted-foreground">Tipo de aposta</span>
-          {MARKETS.map(([key, label]) => {
-            const on = markets.includes(key);
-            return (
-              <button key={key} aria-pressed={on} title={key === "outros" ? "Vencedor, handicap, total e os demais mercados" : undefined}
-                onClick={() => setMarkets(on ? markets.filter((k) => k !== key) : [...markets, key])}
-                className={cn("rounded-full border px-3 py-1 text-xs", on ? "border-primary bg-primary/15 text-primary" : "border-border text-muted-foreground hover:text-foreground")}>
-                {label}
-              </button>
-            );
-          })}
-        </div>
-        {filters && <button onClick={clearFilters} className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground">Limpar filtros</button>}
+      <DateTypeFilter value={filter} onChange={setFilter} options={MARKETS}>
         {m && (metrics.loading || bets.loading) && <span role="status" className="text-xs text-muted-foreground">Atualizando…</span>}
-      </div>
+      </DateTypeFilter>
       {ignored && (
         <p role="alert" className="rounded-xl border border-negative/40 bg-negative/10 px-4 py-3 text-sm">
           Os filtros não foram aplicados: os números abaixo são de todas as datas e tipos. O app aberto é de antes desta função; feche e abra de novo.
