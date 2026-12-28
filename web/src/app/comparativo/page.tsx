@@ -151,7 +151,7 @@ export default function ComparisonPage() {
                 </div>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground">O LazyEdge só abre de graça os palpites de um jogo por dia: são esses que aparecem aqui.</p>
+            <p className="text-xs text-muted-foreground">Antes do jogo, o LazyEdge só abre de graça os palpites de um jogo por dia: são esses que aparecem aqui.</p>
           </Section>
         </>
       )}
