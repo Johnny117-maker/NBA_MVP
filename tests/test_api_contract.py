@@ -356,7 +356,12 @@ def test_contrato_do_desempenho_prospectivo(client, tmp_path, monkeypatch):  # n
 def test_contrato_do_comparativo(client, monkeypatch):  # noqa: F811
     # web/src/app/comparativo/page.tsx — Comparison, Source, Summary, Day e Pick
     day = (TODAY - pd.Timedelta(days=1)).isoformat()
-    record = {"dailyResults": [{"date": day, "picksSettled": 2, "hits": 1, "profit": -0.1}]}
+    tier = {"picks": 2, "hits": 1, "profit": -0.1, "priced": 2}
+    record = {
+        "dailyResults": [{"date": day, "picksSettled": 2, "hits": 1, "profit": -0.1}],
+        "goodPicks": tier, "marginalPicks": tier, "recentGoodPicks": [],
+        "byStat": [{**tier, "statType": "PtsReb", "label": "PTS+REB"}],
+    }  # fmt: skip
     pick = {
         "playerName": "J1", "teamAbbr": "AAA", "opponentAbbr": "BBB", "statType": "PtsReb", "line": 20.5,
         "direction": "Over", "outcome": "pending", "odds": -110,
@@ -364,6 +369,7 @@ def test_contrato_do_comparativo(client, monkeypatch):  # noqa: F811
     board = {"slateDate": TODAY.isoformat(), "picks": [pick]}
     monkeypatch.setattr(FeedClient, "get", lambda _s, _p, url, **_k: record if "record" in url else board)
     monkeypatch.setattr(external_picks, "_lazyedge_day", lambda *_args: None)
+    monkeypatch.setattr(external_picks, "_lazyedge", lambda *_args: [])
     report = client.get("/api/external-picks").json()
     _has(report, {"sources", "curve", "today"}, "comparativo/Comparison")
     assert [s["key"] for s in report["sources"]] == ["nosso", "proplab", "lazyedge"]
@@ -377,3 +383,18 @@ def test_contrato_do_comparativo(client, monkeypatch):  # noqa: F811
         {"selection", "matchup", "market", "side", "line", "odds", "status"},
         "Pick",
     )
+    # web/src/components/external-source.tsx — SourceReport, Row e ExternalPick
+    page = client.get("/api/external-picks/proplab").json()
+    _has(page, {"name", "url", "error", "season", "daily", "tables", "picks", "games"}, "SourceReport")
+    _has(
+        page["tables"][0]["rows"][0],
+        {"label", "settled", "wins", "win_rate", "profit", "roi", "price", "roi_after_fee"},
+        "Row",
+    )
+    _has(
+        page["picks"][0],
+        {"date", "selection", "matchup", "market", "side", "line", "odds", "group", "probability", "status",
+         "value", "profit"},
+        "ExternalPick",
+    )  # fmt: skip
+    assert client.get("/api/external-picks/outra").status_code == 422

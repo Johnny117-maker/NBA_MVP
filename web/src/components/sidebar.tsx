@@ -5,6 +5,7 @@ import {
   BarChart3,
   Brain,
   CalendarDays,
+  FlaskConical,
   Gauge,
   Layers,
   LayoutDashboard,
@@ -16,6 +17,7 @@ import {
   Shield,
   Swords,
   Target,
+  TrendingUp,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -39,6 +41,8 @@ export const NAV = [
   { href: "/erros", label: "Error Intelligence", icon: Brain },
   { href: "/tracker", label: "Bet Tracker", icon: NotebookPen },
   { href: "/comparativo", label: "Comparativo", icon: Scale },
+  { href: "/lazyedge", label: "LazyEdge", icon: TrendingUp },
+  { href: "/proplab", label: "PropLab", icon: FlaskConical },
 ] as const;
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {

@@ -777,6 +777,12 @@ def external_comparison() -> dict:
     return clean(external_picks.comparison(db_path(), tracker_path(), service.today_et()))
 
 
+@app.get("/api/external-picks/{source}")
+def external_source(source: Literal["proplab", "lazyedge"]) -> dict:
+    """Tela de uma ferramenta: temporada, tipos de aposta e cada palpite publicado."""
+    return clean(external_picks.source_report(db_path(), source, service.today_et()))
+
+
 # ---------------------------------------------------------------- desempenho dos modelos
 @app.get("/api/model/performance")
 def model_performance() -> dict:

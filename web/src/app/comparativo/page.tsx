@@ -1,34 +1,22 @@
 "use client";
 
-import { ExternalLink } from "lucide-react";
+import Link from "next/link";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Disclaimer, EmptyState, ErrorState, LoadingGrid, PageHeader, Section } from "@/components/common";
+import { card, type Day, type ExternalPick, Heads, type Summary, tone } from "@/components/external-source";
 import { useApi } from "@/lib/api";
 import { money, num, pct, shortDate, signedPct } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-interface Summary { days: number; since: string | null; settled: number; wins: number; win_rate: number | null; profit: number; roi: number | null }
-interface Day { date: string; settled: number; wins: number; staked: number; profit: number }
 interface Source { key: string; name: string; url: string | null; error: string | null; daily: Day[]; same_days: Summary; season: Summary }
-interface Pick { selection: string; matchup: string; market: string; side: string; line: number | null; odds: number | null; status: string }
 interface Comparison {
   sources: Source[];
   curve: ({ date: string } & Record<string, number | null>)[];
-  today: { key: string; name: string; picks: Pick[] }[];
+  today: { key: string; name: string; picks: Pick<ExternalPick, "selection" | "matchup" | "market" | "side" | "line" | "odds" | "status">[] }[];
 }
 
 const COLORS: Record<string, string> = { nosso: "var(--chart-3)", proplab: "var(--chart-1)", lazyedge: "var(--chart-2)" };
-const tone = (value: number) => (value >= 0 ? "text-positive" : "text-negative");
-const card = "overflow-x-auto rounded-xl border border-border bg-card";
-
-function Heads({ labels }: { labels: string[] }) {
-  return (
-    <thead><tr className="border-b border-border text-xs text-muted-foreground">
-      {labels.map((label, i) => <th key={label} scope="col" className={cn("px-3 py-2 font-medium", i ? "text-right" : "text-left")}>{label}</th>)}
-    </tr></thead>
-  );
-}
 
 function ResultTable({ sources, period }: { sources: Source[]; period: "same_days" | "season" }) {
   return (
@@ -42,9 +30,7 @@ function ResultTable({ sources, period }: { sources: Source[]; period: "same_day
               <tr key={source.key} className={cn("border-b border-border/60 last:border-0", source.key === "nosso" && "bg-accent/50 font-medium")}>
                 <th scope="row" className="px-3 py-2 text-left font-medium">
                   {source.url ? (
-                    <a href={source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline-offset-4 hover:underline">
-                      {source.name} <ExternalLink className="size-3 text-muted-foreground" aria-label="abre o site" />
-                    </a>
+                    <Link href={`/${source.key}`} className="text-primary underline-offset-4 hover:underline">{source.name}</Link>
                   ) : source.name}
                 </th>
                 <td className="px-3 py-2 text-right text-muted-foreground">{s.since ? shortDate(s.since) : "—"}</td>
@@ -88,7 +74,7 @@ export default function ComparisonPage() {
           <Section title="Mesmos dias" hint="só os dias em que as nossas automáticas já fecharam">
             {days.length > 0 ? <ResultTable sources={sources} period="same_days" /> : <EmptyState title="Nenhum dia de automáticas fechado ainda">Liquide os jogos encerrados no Bet Tracker.</EmptyState>}
             <p className="text-xs text-muted-foreground">
-              Compare pelo retorno (lucro ÷ total apostado): o LazyEdge conta centenas de palpites por dia, e o lucro em unidades cresce com a quantidade. O preço dele é o dos mercados de previsão, sem descontar a taxa. Com poucas centenas de palpites, a diferença entre as fontes pode ser só sorte.
+              Compare pelo retorno (lucro ÷ total apostado): o LazyEdge conta centenas de palpites por dia, e o lucro em unidades cresce com a quantidade. O preço dele é o dos mercados de previsão, sem descontar a taxa (cerca de 2% do valor apostado). Clique no nome da ferramenta para ver os palpites dela. Com poucas centenas de palpites, a diferença entre as fontes pode ser só sorte.
             </p>
           </Section>
 
@@ -139,7 +125,7 @@ export default function ComparisonPage() {
           </Section>
 
           <Section title="Palpites de hoje">
-            <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
               {data.today.map((list) => (
                 <div key={list.key} className="space-y-2">
                   <h3 className="text-sm font-medium">{list.name} <span className="tabular text-xs text-muted-foreground">{list.picks.length}</span></h3>
@@ -149,10 +135,10 @@ export default function ComparisonPage() {
                         <Heads labels={["Palpite", "Odd", "Status"]} />
                         <tbody>
                           {list.picks.map((p) => (
-                            <tr key={`${p.selection}|${p.market}`} className="border-b border-border/60 last:border-0">
+                            <tr key={`${p.selection}|${p.market}|${p.side}|${p.line}`} className="border-b border-border/60 last:border-0">
                               <td className="px-3 py-2">
                                 <span className="font-medium">{p.selection}</span>{" "}
-                                <span className="text-xs text-muted-foreground">{p.market} {p.side} {p.line ?? ""} · {p.matchup}</span>
+                                <span className="text-xs text-muted-foreground">{p.market} {p.side} {num(p.line)} · {p.matchup}</span>
                               </td>
                               <td className="px-3 py-2 text-right">{num(p.odds, 2)}</td>
                               <td className="px-3 py-2 text-right text-muted-foreground capitalize">{p.status}</td>
@@ -165,7 +151,7 @@ export default function ComparisonPage() {
                 </div>
               ))}
             </div>
-            <p className="text-xs text-muted-foreground">O LazyEdge só abre de graça os palpites de um jogo por dia; por isso aqui entra apenas o resultado dele.</p>
+            <p className="text-xs text-muted-foreground">O LazyEdge só abre de graça os palpites de um jogo por dia: são esses que aparecem aqui.</p>
           </Section>
         </>
       )}

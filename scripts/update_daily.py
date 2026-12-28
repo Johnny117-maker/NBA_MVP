@@ -38,6 +38,17 @@ def main(argv: list[str] | None = None) -> int:
         args.db, load_api_keys(), attempts=args.attempts, wait_seconds=args.wait_minutes * 60
     )
     try:
+        # As fontes só mostram os palpites do dia: sem guardar aqui, dia sem abrir a tela se perde.
+        from src.betting import external_picks
+        from src.betting.service import today_et
+
+        for source in external_picks.SOURCES:
+            saved = external_picks.source_report(args.db, source, today_et())
+            report[f"external_{source}"] = {"picks": len(saved["picks"]), "error": saved["error"]}
+    except Exception as error:  # noqa: BLE001 - telas de comparação; nada do app depende delas
+        logging.getLogger(__name__).warning("Palpites das ferramentas externas falharam", exc_info=True)
+        report["external_picks"] = {"error": type(error).__name__}
+    try:
         from src.betting.service import today_et
         from src.ml.inference import run_projections
 

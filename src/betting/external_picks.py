@@ -1,4 +1,4 @@
-"""Comparativo: as automáticas ao lado do que ferramentas gratuitas publicam sobre os próprios palpites.
+"""Comparativo e telas do PropLab e do LazyEdge: o que as duas publicam sobre os próprios palpites.
 
 Só leitura e sem conta. Nada daqui entra na projeção, nas indicações nem no Bet Tracker.
 - PropLab (MCP): cerca de 10 props por dia, 1 unidade na odd de DraftKings ou FanDuel. O MCP pede conta para
@@ -7,11 +7,17 @@ Só leitura e sem conta. Nada daqui entra na projeção, nas indicações nem no
   mercados de previsão (Kalshi e Polymarket), sem descontar a taxa deles.
 Conferido em 2026-12-27 com os box scores do banco: 72 de 72 resultados do PropLab e 465 de 465 jogos do
 LazyEdge batem.
+
+Palpite por palpite, só o que elas abrem de graça fica guardado, dia a dia: do PropLab, o quadro do dia e o
+anterior, mais os Premium recentes; do LazyEdge, os props do jogo grátis do dia e os palpites de vencedor,
+spread e total de todos os jogos. Os outros props do LazyEdge só existem como total por noite e por tipo.
 """
 
 from __future__ import annotations
 
 import json
+import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
@@ -19,28 +25,39 @@ from typing import Any
 
 import requests
 
-from ..live_providers import FeedClient, ProviderError
-from ..live_store import get_state, set_state
+from ..entity_ids import normalized_name
+from ..live_providers import FeedClient, ProviderError, team_code
+from ..live_store import cache_get, cache_put, get_state, set_state
 from . import service, tracker
 from .markets import PROP_MARKETS
 from .odds_feed import _decimal
 
 PROPLAB_URL = "https://nbaproplab.com/api/v1"
 LAZYEDGE_URL = "https://api.lazyedge.net/v1/mcp"
+LAZYEDGE_GAMES_URL = "https://lazyedge.net/data/nba-results.csv"
 AGENT = {"User-Agent": "mcp-client/1.0"}
 CACHE_SECONDS = 1800
 LAZYEDGE_STATE = "external:lazyedge"
 LAZYEDGE_DAYS_PER_VISIT = 25  # sem chave, eles aceitam 30 consultas por minuto
+PICKS_STATE = "external:picks:"  # + fonte: {dia: {chave: palpite}}
+# Taxa de quem aceita o preço, por contrato: 5% × preço × (1 − preço) na Polymarket (esportes) e 7% na Kalshi.
+# Vista em 2026-12-27; vale a menor das duas, para não exagerar o desconto.
+EXCHANGE_FEE = 0.05
 GRADING_DAYS = 2  # depois disso a nota do dia não muda mais: sem resultado, ele não teve palpite
+# Dois pedidos ao mesmo tempo (duas telas, ou a mesma em modo de desenvolvimento) passariam do limite juntos.
+_LAZYEDGE_LOCK = threading.Lock()
 FORMAT_ERRORS = (KeyError, IndexError, TypeError, ValueError)
 
 PROPLAB_MARKETS = {
     "Points": "pts", "Rebounds": "reb", "Assists": "ast", "Threes": "fg3m", "Steals": "stl", "Blocks": "blk",
-    "PtsReb": "pr", "PtsAst": "pa", "RebAst": "ra", "PtsRebAst": "pra",
+    "PtsReb": "pr", "PtsAst": "pa", "RebAst": "ra", "PtsRebAst": "pra", "Turnovers": "tov",
 }  # fmt: skip
 PROPLAB_STATUS = {
     "pending": "pendente", "hit": "ganha", "miss": "perdida", "void": "anulada", "push": "devolvida",
 }  # fmt: skip
+LAZYEDGE_MARKETS = {"pts": "pts", "reb": "reb", "ast": "ast", "3pm": "fg3m"}
+LAZYEDGE_PARTS = {"expected to hit": "Esperado", "edge": "Vantagem", "high risk": "Alto risco"}
+LAZYEDGE_RESULTS = {"won": "ganha", "lost": "perdida", "push": "devolvida"}
 
 
 def _day(day: str, settled: int, wins: int, staked: float, profit: float) -> dict:
@@ -57,46 +74,130 @@ def our_days(tracker_path: str | Path) -> list[dict]:
     return days
 
 
-def proplab_days(client: FeedClient, first: str) -> list[dict]:
-    record = client.get(
+def _label(market: str | None, fallback: str) -> str:
+    return PROP_MARKETS[market].label if market else fallback
+
+
+def _row(label: str, settled: int, wins: int, profit: float | None, staked: float, **extra: Any) -> dict:
+    return {
+        "label": label,
+        "settled": settled,
+        "wins": wins,
+        "win_rate": wins / settled if settled else None,
+        "profit": profit,
+        "roi": profit / staked if profit is not None and staked else None,
+        "price": None,
+        "roi_after_fee": None,
+    } | extra
+
+
+def _proplab_record(client: FeedClient, first: str) -> dict:
+    return client.get(
         "PropLab",
         f"{PROPLAB_URL}/track-record",
         params={"league": "nba", "from": first},
         headers=AGENT,
         ttl=CACHE_SECONDS,
     )
+
+
+def proplab_days(client: FeedClient, first: str) -> list[dict]:
     # shortcut: palpite sem odd publicada conta como apostado (38 de 739 na temporada, nenhum desde 28/11);
     # trocar se eles passarem a publicar quantos do dia têm odd.
     return [
         _day(r["date"], r["picksSettled"], r["hits"], r["picksSettled"], r["profit"])
-        for r in sorted(record["dailyResults"], key=lambda r: r["date"])
+        for r in sorted(_proplab_record(client, first)["dailyResults"], key=lambda r: r["date"])
     ]
 
 
-def proplab_today(client: FeedClient, today: str) -> list[dict]:
+def _proplab_pick(day: str, p: dict) -> dict:
+    stat = p.get("statType") or p["stat"]
+    market, team = PROPLAB_MARKETS.get(stat), p.get("teamAbbr")
+    return {
+        "date": day,
+        "selection": p["playerName"],
+        "team": team,
+        "matchup": f"{team} x {p['opponentAbbr']}" if team else None,
+        "stat": market,
+        "market": _label(market, stat),
+        "side": p["direction"],
+        "line": p["line"],
+        "odds": _decimal(str(p.get("odds") or "")),
+        # A lista de recentes do registro só traz os Premium e não repete o selo.
+        "group": p.get("ratingLabel", "PREMIUM").capitalize(),
+        "probability": None,
+        "status": PROPLAB_STATUS.get(p["outcome"], p["outcome"]),
+        "value": p.get("actualValue"),
+    }
+
+
+def _pick_key(pick: dict) -> str:
+    return f"{normalized_name(pick['selection'])}|{pick['market']}|{pick['side']}|{pick['line']}"
+
+
+def proplab_picks(client: FeedClient, db_path: str | Path, first: str, today: str) -> dict[str, dict]:
+    """Palpites guardados por dia. O quadro do dia e o anterior vêm completos, com odd e resultado; de dias
+    mais antigos o JSON público só traz os Premium recentes."""
     board = client.get("PropLab", f"{PROPLAB_URL}/seo/board", headers=AGENT, ttl=CACHE_SECONDS)
-    if board["slateDate"] != today:
-        return []
+    recent = _proplab_record(client, first)["recentGoodPicks"]
+    saved = get_state(db_path, PICKS_STATE + "proplab", {})
+    for pick in (_proplab_pick(p["date"], p) for p in recent):
+        day, key = saved.setdefault(pick["date"], {}), _pick_key(pick)
+        known = day.get(key, {})
+        if known.get("status", "pendente") == "pendente":
+            day[key] = known | {name: value for name, value in pick.items() if value is not None or not known}
+    boards = [(board["slateDate"], board["picks"])]
+    if last := board.get("lastResults"):
+        boards.append((last["date"], last["picks"]))
+    for day, picks in boards:
+        if picks:
+            saved[day] = {_pick_key(pick): pick for pick in (_proplab_pick(day, p) for p in picks)}
+    return _settle_and_save(db_path, "proplab", saved, today)
+
+
+def _settle_and_save(db_path: str | Path, source: str, saved: dict[str, dict], today: str) -> dict[str, dict]:
+    """Fecha com o nosso box score o que a fonte não fechou e guarda. Nome que não está no banco fica
+    pendente: sem isso, um nome escrito de outro jeito viraria "não jogou"."""
+    pending = [
+        pick
+        for day, picks in saved.items()
+        for pick in picks.values()
+        if day < today and pick["status"] == "pendente" and pick["stat"] and pick["team"]
+    ]
+    context = service.load_context(db_path)
+    history = context["history"]
+    if pending and not history.empty:
+        season = history.loc[history["season"].eq(history["season"].max())]
+        names = {name: normalized_name(name) for name in season["player_name"].unique()}
+        players = tracker.index_by_day(season.assign(name=season["player_name"].map(names)), "name")
+        teams = tracker.index_by_day(context["team_table"], "team")
+        for pick in pending:
+            name = normalized_name(pick["selection"])
+            bet = pick | {
+                "bet_type": "player", "player_id": name, "market": pick["stat"], "game_date": pick["date"],
+                "game_key": "",
+            }  # fmt: skip
+            result = tracker.resolve(bet, players, teams) if name in names.values() else None
+            if result:
+                pick["status"], pick["value"] = result
+    set_state(db_path, PICKS_STATE + source, saved)
+    return saved
+
+
+def _listed(picks: dict[str, dict]) -> list[dict]:
     return [
-        {
-            "selection": p["playerName"],
-            "matchup": f"{p['teamAbbr']} x {p['opponentAbbr']}",
-            "market": PROP_MARKETS[PROPLAB_MARKETS[p["statType"]]].label
-            if p["statType"] in PROPLAB_MARKETS
-            else p["statType"],
-            "side": p["direction"],
-            "line": p["line"],
-            "odds": _decimal(str(p.get("odds") or "")),
-            "status": PROPLAB_STATUS.get(p["outcome"], p["outcome"]),
+        pick
+        | {
+            "profit": None
+            if pick["status"] == "pendente"
+            else tracker._profit(pick["status"], 1.0, pick["odds"])
         }
-        for p in board["picks"]
+        for pick in picks.values()
     ]
 
 
-def _lazyedge_day(day: str, closed: bool) -> dict | None:
-    """Resultado publicado do dia: palpites, acertos e preço médio pago. None = sem palpite ou, no dia recente
-    (`closed` falso), ainda com jogo sem nota."""
-    call: dict[str, Any] = {"name": "results", "arguments": {"sport": "nba", "date": day}}
+def _lazyedge(tool: str, **arguments: Any) -> Any:
+    call: dict[str, Any] = {"name": tool, "arguments": arguments}
     reply = requests.post(
         LAZYEDGE_URL,
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
@@ -104,11 +205,18 @@ def _lazyedge_day(day: str, closed: bool) -> dict | None:
         timeout=(3, 12),
     )
     reply.raise_for_status()
-    totals = json.loads(reply.json()["result"]["content"][0]["text"])["totals"]
+    return json.loads(reply.json()["result"]["content"][0]["text"])
+
+
+def _lazyedge_day(day: str, closed: bool) -> dict | None:
+    """Resultado publicado do dia: palpites, acertos e preço médio pago. None = sem palpite ou, no dia recente
+    (`closed` falso), ainda com jogo sem nota."""
+    totals = _lazyedge("results", sport="nba", date=day)["totals"]
     props = totals["props_main"]
     if not props or (not closed and totals["graded"] < totals["games"]):
         return None
-    return {"settled": props["n"], "wins": props["won"], "price": props["avg_price"]}
+    stats = {stat: [r["n"], r["won"], r["avg_price"]] for stat, r in props.get("by_stat", {}).items()}
+    return {"settled": props["n"], "wins": props["won"], "price": props["avg_price"], "stats": stats}
 
 
 def lazyedge_days(db_path: str | Path, first: str, today: date) -> tuple[list[dict], str | None]:
@@ -118,7 +226,11 @@ def lazyedge_days(db_path: str | Path, first: str, today: date) -> tuple[list[di
     past = [
         (today - timedelta(n)).isoformat() for n in range(1, (today - date.fromisoformat(first)).days + 1)
     ]
-    missing = [day for day in past if day not in saved][:LAZYEDGE_DAYS_PER_VISIT]
+    # Duas telas abertas no mesmo minuto passariam do limite deles: a segunda só confere os dias recentes.
+    limit = GRADING_DAYS + 1 if cache_get(db_path, LAZYEDGE_STATE, 60) else LAZYEDGE_DAYS_PER_VISIT
+    cache_put(db_path, LAZYEDGE_STATE, "1")
+    # Dia guardado sem o detalhe por tipo (versão anterior desta tela) entra de novo na fila.
+    missing = [d for d in past if d not in saved or (saved[d] and "stats" not in saved[d])][:limit]
     closed_before = (today - timedelta(GRADING_DAYS)).isoformat()
 
     def fetch(day: str) -> tuple[str, dict | None, bool]:
@@ -143,6 +255,64 @@ def lazyedge_days(db_path: str | Path, first: str, today: date) -> tuple[list[di
     return days, f"sem resposta para {len(failed)} dia(s), o mais recente {max(failed)}" if failed else None
 
 
+def lazyedge_picks(db_path: str | Path, today: str) -> dict[str, dict]:
+    """Props do jogo grátis do dia, guardados com o último número antes do jogo. O resultado é o nosso box
+    score: o LazyEdge não publica a nota palpite por palpite."""
+    saved = get_state(db_path, PICKS_STATE + "lazyedge", {})
+    if cache_get(db_path, PICKS_STATE + "lazyedge", CACHE_SECONDS) is None:
+        rows = _lazyedge("nba_props")
+        picks = [
+            {
+                "date": today,
+                "selection": r["player"],
+                "team": team_code(r["team"]),
+                "matchup": r["matchup"],
+                "stat": LAZYEDGE_MARKETS.get(r["stat"]),
+                "market": _label(LAZYEDGE_MARKETS.get(r["stat"]), r["stat"]),
+                "side": r["side"].capitalize(),
+                "line": r["line"],
+                "odds": round(1 / r["trading_at"], 4) if r["trading_at"] else None,
+                "group": LAZYEDGE_PARTS.get(r["part"], r["part"]),
+                "probability": r["our_chance"],
+                "status": "pendente",
+                "value": None,
+            }
+            for r in (rows if isinstance(rows, list) else [])  # sem jogo no dia, vem só um aviso
+            if r["phase"] == "pregame"
+        ]
+        if picks:
+            saved[today] = {_pick_key(pick): pick for pick in picks}
+        cache_put(db_path, PICKS_STATE + "lazyedge", "1")
+    return _settle_and_save(db_path, "lazyedge", saved, today)
+
+
+def lazyedge_games(client: FeedClient) -> list[dict]:
+    """Vencedor, spread e total de todos os jogos da temporada, com o resultado publicado."""
+    table = client.get("LazyEdge", LAZYEDGE_GAMES_URL, headers=AGENT, ttl=CACHE_SECONDS, csv=True)
+
+    def number(value: str) -> float | None:
+        return float(value) if value else None
+
+    return [
+        {
+            "date": g["game_date"],
+            "matchup": f"{g['away_team']} @ {g['home_team']}",
+            "score": f"{g['away_pts']}-{g['home_pts']}",
+            "winner": g["our_pick"],
+            "chance": float(g["our_pick_pct"]) / 100,
+            "winner_status": LAZYEDGE_RESULTS.get(g["pick_result"]),
+            "favorite_status": LAZYEDGE_RESULTS.get(g["favorite_result"]),
+            "spread_team": g["spread_pick"],
+            "spread_line": number(g["spread_pick_line"]),
+            "spread_status": LAZYEDGE_RESULTS.get(g["spread_result"]),
+            "total_side": g["total_pick"].capitalize(),
+            "total_line": number(g["total_close"]),
+            "total_status": LAZYEDGE_RESULTS.get(g["total_result"]),
+        }
+        for g in table.sort_values("game_date", ascending=False, kind="stable").to_dict("records")
+    ]
+
+
 def summary(days: list[dict]) -> dict:
     settled, staked = sum(d["settled"] for d in days), sum(d["staked"] for d in days)
     wins, profit = sum(d["wins"] for d in days), sum(d["profit"] for d in days)
@@ -157,35 +327,137 @@ def summary(days: list[dict]) -> dict:
     }
 
 
+def _season_start(db_path: str | Path, today: date) -> str:
+    history = service.load_context(db_path)["history"]
+    if history.empty:
+        return today.isoformat()
+    return history.loc[history["season"].eq(history["season"].max()), "game_date"].min().date().isoformat()
+
+
+SOURCES: dict[str, dict[str, Any]] = {
+    "proplab": {"key": "proplab", "name": "PropLab", "url": "https://nbaproplab.com/track-record"},
+    "lazyedge": {"key": "lazyedge", "name": "LazyEdge", "url": "https://lazyedge.net/results/nba"},
+}
+
+
+def _attempt(errors: list[str], load: Callable[..., Any], *args: Any) -> Any:
+    """Uma parte fora do ar vira aviso (e None) e não derruba o resto da tela."""
+    try:
+        return load(*args)
+    except ProviderError as error:
+        errors.append(str(error))
+    except requests.RequestException:
+        errors.append("palpites do dia sem resposta")
+    except FORMAT_ERRORS:
+        errors.append("o formato da resposta mudou")
+    return None
+
+
+def _load(
+    db_path: str | Path, source: str, client: FeedClient, first: str, today: date
+) -> tuple[list[dict], dict[str, dict], list[str]]:
+    """Dia a dia, palpites guardados e avisos de uma fonte."""
+    errors: list[str] = []
+    if source == "proplab":
+        daily = _attempt(errors, proplab_days, client, first)
+        picks = _attempt(errors, proplab_picks, client, db_path, first, today.isoformat())
+    else:
+        with _LAZYEDGE_LOCK:
+            daily, failure = lazyedge_days(db_path, first, today)
+            errors += [failure] if failure else []
+            picks = _attempt(errors, lazyedge_picks, db_path, today.isoformat())
+    if picks is None:  # fonte fora do ar: vale o que já estava guardado
+        picks = get_state(db_path, PICKS_STATE + source, {})
+    return daily or [], picks, errors
+
+
+def _error(errors: list[str]) -> str | None:
+    return "; ".join(dict.fromkeys(errors)) or None
+
+
+def _proplab_tables(client: FeedClient, first: str) -> list[dict]:
+    record = _proplab_record(client, first)
+
+    def row(label: str, r: dict) -> dict:
+        return _row(label, r["picks"], r["hits"], r["profit"], r.get("priced", 0))
+
+    tiers = [row("Premium", record["goodPicks"]), row("Standard", record["marginalPicks"])]
+    stats = [
+        row(_label(PROPLAB_MARKETS.get(r["statType"]), r["label"]), r)
+        for r in sorted(record["byStat"], key=lambda r: -r["picks"])
+    ]
+    return [{"title": "Por selo", "rows": tiers}, {"title": "Por tipo de aposta", "rows": stats}]
+
+
+def _lazyedge_tables(db_path: str | Path, first: str) -> list[dict]:
+    """Props da temporada por tipo, com o retorno antes e depois da taxa dos mercados de previsão."""
+    saved = get_state(db_path, LAZYEDGE_STATE, {})
+    days = [r for day, r in saved.items() if r and day >= first]
+    groups = {"Todos os props": [(r["settled"], r["wins"], r["price"]) for r in days]} | {
+        PROP_MARKETS[stat].label: [r["stats"][stat] for r in days if stat in r.get("stats", {})]
+        for stat in ("pts", "reb", "ast")
+    }
+    rows = []
+    for label, parts in groups.items():
+        n, wins = sum(p[0] for p in parts), sum(p[1] for p in parts)
+        if n:
+            profit = sum(won / price - bets for bets, won, price in parts)
+            fee = sum(bets * EXCHANGE_FEE * (1 - price) for bets, _, price in parts)
+            price = sum(bets * price for bets, _, price in parts) / n
+            rows.append(_row(label, n, wins, profit, n, price=price, roi_after_fee=(profit - fee) / n))
+    return [{"title": "Props por tipo de aposta", "rows": rows}] if rows else []
+
+
+def _game_table(games: list[dict]) -> dict:
+    """Acertos dos palpites de jogo. O LazyEdge não publica o preço deles: sem lucro."""
+    rows = []
+    for label, field in (
+        ("Vencedor", "winner_status"),
+        ("Favorito do mercado", "favorite_status"),
+        ("Spread", "spread_status"),
+        ("Total de pontos", "total_status"),
+    ):
+        results = [g[field] for g in games]
+        wins = results.count("ganha")
+        rows.append(_row(label, wins + results.count("perdida"), wins, None, 0))
+    return {"title": "Palpites de jogo", "hint": "spread e total empatam com 52,4% na odd 1,91", "rows": rows}
+
+
+def source_report(db_path: str | Path, source: str, today: date) -> dict:
+    """Tela de uma fonte: temporada, tipos de aposta, dia a dia e cada palpite que ela publica."""
+    first, client = _season_start(db_path, today), FeedClient(db_path)
+    daily, picks, errors = _load(db_path, source, client, first, today)
+    games: list[dict] = []
+    if source == "proplab":
+        tables = _attempt(errors, _proplab_tables, client, first) or []
+    else:
+        games = _attempt(errors, lazyedge_games, client) or []
+        tables = [*_lazyedge_tables(db_path, first), *([_game_table(games)] if games else [])]
+    return SOURCES[source] | {
+        "error": _error(errors),
+        "season": summary(daily),
+        "daily": daily[::-1],
+        "tables": tables,
+        "picks": [pick for day in sorted(picks, reverse=True) for pick in _listed(picks[day])],
+        "games": games,
+    }
+
+
 def comparison(db_path: str | Path, tracker_path: str | Path, today: date) -> dict:
     """Cada fonte nos dias em que as automáticas já fecharam e na temporada inteira. Uma fonte fora do ar
     vira aviso e não derruba as outras."""
     ours = our_days(tracker_path)
     common = {d["date"] for d in ours}
-    history = service.load_context(db_path)["history"]
-    season = history.loc[history["season"].eq(history["season"].max())] if not history.empty else history
-    first = season["game_date"].min().date().isoformat() if not season.empty else today.isoformat()
+    first = _season_start(db_path, today)
     client = FeedClient(db_path)
 
     sources: list[dict[str, Any]] = [
         {"key": "nosso", "name": "Nossas automáticas", "url": None, "error": None, "daily": ours}
     ]
-    picks: list[dict] = []
-    proplab: dict[str, Any] = {
-        "key": "proplab",
-        "name": "PropLab",
-        "url": "https://nbaproplab.com/track-record",
-    }
-    try:
-        proplab |= {"daily": proplab_days(client, first), "error": None}
-        picks = proplab_today(client, today.isoformat())
-    except ProviderError as error:
-        proplab = {"daily": [], **proplab, "error": str(error)}
-    except FORMAT_ERRORS:
-        proplab = {"daily": [], **proplab, "error": "o formato da resposta mudou"}
-    daily, failure = lazyedge_days(db_path, first, today)
-    lazyedge = {"key": "lazyedge", "name": "LazyEdge", "url": "https://lazyedge.net/results/nba"}
-    sources += [proplab, {**lazyedge, "daily": daily, "error": failure}]
+    picks: dict[str, dict[str, dict]] = {}
+    for key, info in SOURCES.items():
+        daily, picks[key], errors = _load(db_path, key, client, first, today)
+        sources.append(info | {"daily": daily, "error": _error(errors)})
 
     for source in sources:
         source["same_days"] = summary([d for d in source["daily"] if d["date"] in common])
@@ -209,6 +481,9 @@ def comparison(db_path: str | Path, tracker_path: str | Path, today: date) -> di
         "curve": curve,
         "today": [
             {"key": "nosso", "name": "Nossas automáticas", "picks": ours_today},
-            {"key": "proplab", "name": "PropLab", "picks": picks},
+            *(
+                {"key": key, "name": SOURCES[key]["name"], "picks": _listed(saved.get(today.isoformat(), {}))}
+                for key, saved in picks.items()
+            ),
         ],
     }

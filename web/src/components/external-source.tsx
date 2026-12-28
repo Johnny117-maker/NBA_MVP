@@ -1,0 +1,204 @@
+"use client";
+
+import { ExternalLink } from "lucide-react";
+import type { ReactNode } from "react";
+
+import { Disclaimer, EmptyState, ErrorState, LoadingGrid, PageHeader, Section, StatTile } from "@/components/common";
+import { useApi } from "@/lib/api";
+import { dash, money, num, pct, shortDate, signed, signedPct } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+export interface Summary { days: number; since: string | null; settled: number; wins: number; win_rate: number | null; profit: number; roi: number | null }
+export interface Day { date: string; settled: number; wins: number; staked: number; profit: number }
+export interface ExternalPick {
+  date: string; selection: string; matchup: string | null; market: string; side: string; line: number | null; odds: number | null;
+  group: string; probability: number | null; status: string; value: number | null; profit: number | null;
+}
+interface Row { label: string; settled: number; wins: number; win_rate: number | null; profit: number | null; roi: number | null; price: number | null; roi_after_fee: number | null }
+interface Game {
+  date: string; matchup: string; score: string; winner: string; chance: number; winner_status: string | null;
+  spread_team: string; spread_line: number | null; spread_status: string | null;
+  total_side: string; total_line: number | null; total_status: string | null;
+}
+interface SourceReport {
+  name: string; url: string; error: string | null; season: Summary; daily: Day[];
+  tables: { title: string; hint?: string; rows: Row[] }[]; picks: ExternalPick[]; games: Game[];
+}
+
+export const tone = (value: number) => (value >= 0 ? "text-positive" : "text-negative");
+export const card = "overflow-x-auto rounded-xl border border-border bg-card";
+const cell = "px-3 py-2 text-right";
+const row = "border-b border-border/60 last:border-0";
+
+export function Heads({ labels }: { labels: string[] }) {
+  return (
+    <thead><tr className="border-b border-border text-xs text-muted-foreground">
+      {labels.map((label, i) => <th key={label} scope="col" className={cn("px-3 py-2 font-medium", i ? "text-right" : "text-left")}>{label}</th>)}
+    </tr></thead>
+  );
+}
+
+function Status({ value }: { value: string | null }) {
+  return <span className={cn("capitalize", value === "ganha" ? "text-positive" : value === "perdida" ? "text-negative" : "text-muted-foreground")}>{value ?? dash}</span>;
+}
+
+function Breakdown({ rows }: { rows: Row[] }) {
+  const priced = rows.some((r) => r.price != null);
+  const paid = rows.some((r) => r.profit != null);
+  return (
+    <div className={card}>
+      <table className="tabular w-full text-sm">
+        <Heads labels={["Tipo", "Palpites", "Acertos", "Acerto", ...(priced ? ["Empata com"] : []), ...(paid ? ["Lucro (unid.)", "Retorno"] : []), ...(priced ? ["Com a taxa"] : [])]} />
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.label} className={row}>
+              <th scope="row" className="px-3 py-2 text-left font-medium">{r.label}</th>
+              <td className={cell}>{num(r.settled, 0)}</td>
+              <td className={cell}>{num(r.wins, 0)}</td>
+              <td className={cell}>{pct(r.win_rate)}</td>
+              {priced && <td className={cn(cell, "text-muted-foreground")}>{pct(r.price)}</td>}
+              {paid && <td className={cn(cell, r.profit != null && tone(r.profit))}>{money(r.profit)}</td>}
+              {paid && <td className={cn(cell, r.roi != null && tone(r.roi))}>{signedPct(r.roi)}</td>}
+              {priced && <td className={cn(cell, r.roi_after_fee != null && tone(r.roi_after_fee))}>{signedPct(r.roi_after_fee)}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function PickTable({ picks }: { picks: ExternalPick[] }) {
+  const closed = picks.filter((p) => p.status === "ganha" || p.status === "perdida");
+  const profit = closed.reduce((sum, p) => sum + (p.profit ?? 0), 0);
+  const chance = picks.some((p) => p.probability != null);
+  return (
+    <>
+      <p className="text-sm text-muted-foreground">
+        {num(picks.length, 0)} guardados · {num(closed.length, 0)} fechados · {num(closed.filter((p) => p.status === "ganha").length, 0)} acertos
+        {closed.length > 0 && <> · <span className={tone(profit)}>{money(profit)} unid.</span></>}
+      </p>
+      <div className={cn(card, "max-h-160 overflow-y-auto")}>
+        <table className="tabular w-full text-sm">
+          <Heads labels={["Palpite", "Data", "Grupo", ...(chance ? ["Chance"] : []), "Odd", "Fez", "Status", "Lucro"]} />
+          <tbody>
+            {picks.map((p) => (
+              <tr key={`${p.date}|${p.selection}|${p.market}|${p.side}|${p.line}`} className={row}>
+                <td className="px-3 py-2">
+                  <span className="font-medium">{p.selection}</span>{" "}
+                  <span className="text-xs text-muted-foreground">{p.market} {p.side} {num(p.line)}{p.matchup && ` · ${p.matchup}`}</span>
+                </td>
+                <td className={cn(cell, "text-muted-foreground")}>{shortDate(p.date)}</td>
+                <td className={cn(cell, "text-muted-foreground")}>{p.group}</td>
+                {chance && <td className={cell}>{pct(p.probability, 0)}</td>}
+                <td className={cell}>{num(p.odds, 2)}</td>
+                <td className={cell}>{num(p.value, 0)}</td>
+                <td className={cell}><Status value={p.status} /></td>
+                <td className={cn(cell, p.profit != null && tone(p.profit))}>{money(p.profit)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+/** Tela de uma ferramenta externa. `picksNote` diz o que ela publica palpite por palpite. */
+export function ExternalSourcePage({ source, title, description, picksNote, children }: { source: "lazyedge" | "proplab"; title: string; description: string; picksNote: string; children?: ReactNode }) {
+  const { data, error, reload } = useApi<SourceReport>(`/api/external-picks/${source}`);
+  const season = data?.season;
+  const total = data?.tables[0]?.rows[0];
+  const daily = data?.daily ?? [];
+  // `daily` vem do mais novo ao mais antigo; o acumulado soma do começo até o dia.
+  const totals = daily.map((_, i) => daily.slice(i).reduce((sum, d) => sum + d.profit, 0));
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Comparativo"
+        title={title}
+        description={description}
+        actions={data && (
+          <a href={data.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm text-primary underline-offset-4 hover:underline">
+            Registro no site <ExternalLink className="size-3" aria-hidden />
+          </a>
+        )}
+      />
+      {error && <ErrorState error={error} onRetry={reload} />}
+      {!data && !error && <LoadingGrid rows={3} />}
+      {data?.error && (
+        <p role="alert" className="rounded-xl border border-grade-moderate/40 bg-grade-moderate/10 px-4 py-3 text-sm">
+          {data.name}: {data.error}. Os números desta tela podem estar incompletos.
+        </p>
+      )}
+
+      {data && season && (
+        <>
+          <Section title="Temporada" hint={season.since ? `${season.days} dias com resultado, desde ${shortDate(season.since)}` : undefined}>
+            <div className={cn("grid grid-cols-2 gap-3", total?.price != null ? "lg:grid-cols-5" : "lg:grid-cols-4")}>
+              <StatTile label="Palpites fechados" value={num(season.settled, 0)} detail={`${num(season.wins, 0)} acertos`} />
+              <StatTile label="Acerto" value={pct(season.win_rate)} detail={total?.price != null ? `empata com ${pct(total.price)}` : undefined} />
+              <StatTile label="Lucro (unidades)" value={money(season.profit)} detail="1 unidade por palpite" tone={season.profit >= 0 ? "positive" : "negative"} />
+              <StatTile label="Retorno" value={signedPct(season.roi)} detail="lucro ÷ total apostado" tone={(season.roi ?? 0) >= 0 ? "positive" : "negative"} />
+              {total?.price != null && <StatTile label="Retorno com a taxa" value={signedPct(total.roi_after_fee)} detail="estimativa" tone={(total.roi_after_fee ?? 0) >= 0 ? "positive" : "negative"} />}
+            </div>
+            {children}
+          </Section>
+
+          {data.tables.map((t) => <Section key={t.title} title={t.title} hint={t.hint}><Breakdown rows={t.rows} /></Section>)}
+
+          <Section title="Palpite por palpite">
+            <p className="text-xs text-muted-foreground">{picksNote}</p>
+            {data.picks.length > 0 ? <PickTable picks={data.picks} /> : <EmptyState title="Nenhum palpite guardado ainda" />}
+          </Section>
+
+          {data.games.length > 0 && (
+            <Section title="Palpites de jogo, um a um" hint={`${data.games.length} jogos`}>
+              <div className={cn(card, "max-h-160 overflow-y-auto")}>
+                <table className="tabular w-full text-sm">
+                  <Heads labels={["Jogo", "Data", "Placar", "Vencedor", "Spread", "Total"]} />
+                  <tbody>
+                    {data.games.map((g) => (
+                      <tr key={`${g.date}|${g.matchup}`} className={row}>
+                        <th scope="row" className="px-3 py-2 text-left font-medium whitespace-nowrap">{g.matchup}</th>
+                        <td className={cn(cell, "text-muted-foreground")}>{shortDate(g.date)}</td>
+                        <td className={cn(cell, "whitespace-nowrap")}>{g.score}</td>
+                        <td className={cn(cell, "whitespace-nowrap")}>{g.winner} {pct(g.chance, 0)} · <Status value={g.winner_status} /></td>
+                        <td className={cn(cell, "whitespace-nowrap")}>{g.spread_team} {signed(g.spread_line)} · <Status value={g.spread_status} /></td>
+                        <td className={cn(cell, "whitespace-nowrap")}>{g.total_side} {num(g.total_line)} · <Status value={g.total_status} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+          )}
+
+          {daily.length > 0 && (
+            <Section title="Dia a dia" hint="lucro em unidades">
+              <div className={cn(card, "max-h-128 overflow-y-auto")}>
+                <table className="tabular w-full text-sm">
+                  <Heads labels={["Data", "Palpites", "Acertos", "Acerto", "Lucro", "Acumulado"]} />
+                  <tbody>
+                    {daily.map((d, i) => (
+                      <tr key={d.date} className={row}>
+                        <th scope="row" className="px-3 py-2 text-left font-normal text-muted-foreground">{shortDate(d.date)}</th>
+                        <td className={cell}>{num(d.settled, 0)}</td>
+                        <td className={cell}>{num(d.wins, 0)}</td>
+                        <td className={cell}>{pct(d.settled ? d.wins / d.settled : null)}</td>
+                        <td className={cn(cell, tone(d.profit))}>{money(d.profit)}</td>
+                        <td className={cn(cell, tone(totals[i]))}>{money(totals[i])}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Section>
+          )}
+        </>
+      )}
+      <Disclaimer />
+    </>
+  );
+}

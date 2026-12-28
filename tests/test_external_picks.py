@@ -1,8 +1,11 @@
 """Comparativo com ferramentas externas: mesmos dias, guarda dos dias fechados e fonte fora do ar."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from io import StringIO
 
+import pandas as pd
 import pytest
 import requests
 
@@ -15,14 +18,37 @@ RECORD = {
         {"date": "2026-12-26", "picksSettled": 12, "hits": 9, "profit": 4},
         {"date": "2026-12-25", "picksSettled": 10, "hits": 5, "profit": -1.4},
         {"date": "2026-12-23", "picksSettled": 13, "hits": 4, "profit": -6.2},
-    ]
-}
+    ],
+    "goodPicks": {"picks": 10, "hits": 4, "profit": -3.0, "priced": 8},
+    "marginalPicks": {"picks": 25, "hits": 14, "profit": 1.0, "priced": 25},
+    "byStat": [
+        {"statType": "PtsReb", "label": "PTS+REB", "picks": 35, "hits": 18, "profit": -2.0, "priced": 33}
+    ],
+    "recentGoodPicks": [
+        {"date": "2026-12-20", "playerName": "Jalen Green", "stat": "Rebounds", "direction": "Under",
+         "line": 4.5, "rating": "Good", "outcome": "hit", "odds": -159},
+    ],
+}  # fmt: skip
 PICK = {
     "playerName": "Austin Reaves", "teamAbbr": "LAL", "opponentAbbr": "MEM", "statType": "Points",
-    "line": 28.5, "direction": "Under", "outcome": "pending", "odds": -116,
+    "line": 28.5, "direction": "Under", "outcome": "pending", "odds": -116, "ratingLabel": "PREMIUM",
 }  # fmt: skip
+YESTERDAY = {**PICK, "statType": "Stocks", "outcome": "miss", "actualValue": 30, "ratingLabel": "STANDARD"}
+BOARD = {
+    "slateDate": "2026-12-27", "picks": [PICK], "lastResults": {"date": "2026-12-26", "picks": [YESTERDAY]},
+}  # fmt: skip
+FREE = {
+    "player": "Jake LaRavia", "team": "LAL", "matchup": "MEM @ LAL", "stat": "reb", "line": 5.5,
+    "side": "under", "our_chance": 0.69, "trading_at": 0.625, "part": "expected to hit", "phase": "pregame",
+}  # fmt: skip
+GAMES = """game_date,away_team,home_team,away_pts,home_pts,our_pick,our_pick_pct,pick_result,favorite_result,\
+spread_pick,spread_pick_line,spread_result,total_close,total_pick,total_result
+2026-12-25,SA,NY,93,91,SA,59,won,lost,NY,4.5,won,,over,
+2026-12-26,MEM,LAC,122,100,MEM,81,won,won,MEM,-9.5,lost,222,under,push
+""".replace("\\\n", "")
+STATS = {"ast": {"n": 93, "won": 40, "avg_price": 0.5}, "reb": {"n": 200, "won": 125, "avg_price": 0.6}}
 PROPS = {
-    "2026-12-26": {"n": 293, "won": 165, "avg_price": 0.568},
+    "2026-12-26": {"n": 293, "won": 165, "avg_price": 0.568, "by_stat": STATS},
     "2026-12-25": {"n": 202, "won": 123, "avg_price": 0.577},
     "2026-12-10": {"n": 170, "won": 96, "avg_price": 0.56},
 }
@@ -30,11 +56,13 @@ PARTIAL = "2026-12-10"  # um jogo ficou sem nota
 
 
 class Reply:
-    def __init__(self, day: str):
+    def __init__(self, day: str | None, rows: object = None):
         props = PROPS.get(day)
         games = 8 if props else 0
         graded = games - (day == PARTIAL)
-        text = json.dumps({"totals": {"games": games, "graded": graded, "props_main": props}})
+        text = json.dumps(
+            {"totals": {"games": games, "graded": graded, "props_main": props}} if day else rows
+        )
         self.payload = {"result": {"content": [{"type": "text", "text": text}]}}
 
     def raise_for_status(self) -> None: ...
@@ -49,10 +77,15 @@ def sources(monkeypatch):
     asked: list[str] = []
 
     def get(_self, _provider, url, **_kwargs):
-        return RECORD if url.endswith("track-record") else {"slateDate": "2026-12-27", "picks": [PICK]}
+        if url.endswith(".csv"):
+            return pd.read_csv(StringIO(GAMES), dtype=str, keep_default_na=False)
+        return RECORD if url.endswith("track-record") else BOARD
 
     def post(_url, **kwargs):
-        asked.append(kwargs["json"]["params"]["arguments"]["date"])
+        call = kwargs["json"]["params"]
+        if call["name"] == "nba_props":
+            return Reply(None, [FREE, {**FREE, "player": "Em Quadra", "phase": "live"}])
+        asked.append(call["arguments"]["date"])
         return Reply(asked[-1])
 
     monkeypatch.setattr(FeedClient, "get", get)
@@ -93,10 +126,13 @@ def test_compara_so_os_dias_em_que_as_automaticas_fecharam(tmp_path, sources):
     assert [row["date"] for row in report["curve"]] == ["2026-12-25", "2026-12-26"]
     assert report["curve"][-1]["proplab"] == pytest.approx(proplab["same_days"]["roi"])
     assert [p["selection"] for p in report["today"][0]["picks"]] == ["J4"]
-    assert report["today"][1]["picks"][0] | {"matchup": ""} == {
-        "selection": "Austin Reaves", "matchup": "", "market": "Pontos", "side": "Under", "line": 28.5,
-        "odds": 1.86, "status": "pendente",
-    }  # fmt: skip
+    proplab_today, lazyedge_today = (block["picks"] for block in report["today"][1:])
+    assert [(p["selection"], p["market"], p["odds"], p["profit"]) for p in proplab_today] == [
+        ("Austin Reaves", "Pontos", 1.86, None)
+    ]
+    assert [(p["selection"], p["side"], p["odds"]) for p in lazyedge_today] == [
+        ("Jake LaRavia", "Under", 1.6)
+    ]
     assert lazyedge["error"] is None
 
 
@@ -138,7 +174,77 @@ def test_fonte_fora_do_ar_vira_aviso(client, monkeypatch):  # noqa: F811
 
 
 def test_formato_novo_nao_derruba_a_pagina(client, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(FeedClient, "get", lambda *_args, **_kwargs: {"outro": 1})
+    def other(*_args, csv=False, **_kwargs):
+        return pd.DataFrame({"outro": ["1"]}) if csv else {"outro": 1}
+
+    monkeypatch.setattr(FeedClient, "get", other)
     monkeypatch.setattr(external_picks.requests, "post", lambda *_args, **_kwargs: Reply(TODAY.isoformat()))
     report = client.get("/api/external-picks")
     assert report.status_code == 200 and "formato" in report.json()["sources"][1]["error"]
+    for source in external_picks.SOURCES:
+        page = client.get(f"/api/external-picks/{source}")
+        assert page.status_code == 200 and "formato" in page.json()["error"]
+
+
+def test_tela_do_proplab_traz_quadro_de_hoje_o_anterior_e_os_premium(tmp_path, sources):
+    report = external_picks.source_report(tmp_path / "nba.db", "proplab", date(2026, 12, 27))
+    assert [(p["date"], p["group"], p["status"], p["profit"]) for p in report["picks"]] == [
+        ("2026-12-27", "Premium", "pendente", None),
+        ("2026-12-26", "Standard", "perdida", -1.0),
+        ("2026-12-20", "Premium", "ganha", pytest.approx(0.63)),
+    ]
+    tiers, stats = (table["rows"] for table in report["tables"])
+    assert (tiers[0]["label"], tiers[0]["roi"]) == ("Premium", pytest.approx(-3 / 8))  # só os com odd
+    assert stats[0]["label"] == "Pontos + Rebotes" and report["error"] is None
+
+
+def test_tela_do_lazyedge_separa_tipos_taxa_e_jogos(tmp_path, sources):
+    report = external_picks.source_report(tmp_path / "nba.db", "lazyedge", date(2026, 12, 28))
+    # Sem temporada no banco não há dias; com ela, os tipos somam o que a noite publicou.
+    external_picks.lazyedge_days(tmp_path / "nba.db", "2026-12-26", date(2026, 12, 28))
+    everything, reb, ast = external_picks._lazyedge_tables(tmp_path / "nba.db", "2026-12-26")[0]["rows"]
+    assert (everything["settled"], reb["settled"], ast["settled"]) == (293, 200, 93)
+    assert reb["profit"] == pytest.approx(125 / 0.6 - 200)
+    assert reb["roi"] - reb["roi_after_fee"] == pytest.approx(external_picks.EXCHANGE_FEE * 0.4)
+    winner, favorite, spread, total = report["tables"][-1]["rows"]
+    assert (winner["wins"], favorite["wins"], spread["settled"], total["settled"]) == (2, 1, 2, 0)
+    assert report["games"][0]["matchup"] == "MEM @ LAC" and report["games"][1]["total_line"] is None
+
+
+def test_palpite_do_jogo_gratis_fecha_com_o_nosso_box_score(tmp_path, sources, monkeypatch):
+    db = tmp_path / "nba.db"
+    history = pd.DataFrame(
+        [("Jake LaRavia", "LAL", 5.0), ("Outro Nome", "LAL", 9.0)], columns=["player_name", "team", "reb"]
+    ).assign(game_date=pd.Timestamp("2026-12-27"), season="2026-27")
+    context = {"history": history, "team_table": history.drop_duplicates("team")}
+    external_picks.lazyedge_picks(db, "2026-12-27")
+    monkeypatch.setattr(external_picks.service, "load_context", lambda _db: context)
+    saved = external_picks.get_state(db, external_picks.PICKS_STATE + "lazyedge")
+    unknown = next(iter(saved["2026-12-27"].values())) | {"selection": "Nome Diferente"}
+    saved["2026-12-27"]["x"] = unknown
+    external_picks.set_state(db, external_picks.PICKS_STATE + "lazyedge", saved)
+    known, unknown = external_picks.lazyedge_picks(db, "2026-12-28")["2026-12-27"].values()
+    assert (known["status"], known["value"]) == ("ganha", 5.0)
+    assert unknown["status"] == "pendente"  # nome sem par no banco não vira "não jogou"
+    assert external_picks._listed({"k": known})[0]["profit"] == pytest.approx(0.6)
+
+
+def test_telas_ao_mesmo_tempo_nao_passam_do_limite(tmp_path, sources, monkeypatch):
+    monkeypatch.setattr(external_picks, "_season_start", lambda *_args: "2026-10-20")
+    with ThreadPoolExecutor(2) as pool:
+        list(
+            pool.map(
+                lambda _: external_picks.source_report(tmp_path / "nba.db", "lazyedge", date(2026, 12, 27)),
+                range(2),
+            )
+        )
+    assert external_picks.LAZYEDGE_DAYS_PER_VISIT <= len(sources) < 30
+
+
+def test_dia_guardado_sem_o_detalhe_por_tipo_e_buscado_de_novo(tmp_path, sources):
+    db = tmp_path / "nba.db"
+    old = {"settled": 293, "wins": 165, "price": 0.568}
+    external_picks.set_state(db, external_picks.LAZYEDGE_STATE, {"2026-12-26": old, "2026-12-25": None})
+    external_picks.lazyedge_days(db, "2026-12-25", date(2026, 12, 27))
+    assert sources == ["2026-12-26"]
+    assert "reb" in external_picks.get_state(db, external_picks.LAZYEDGE_STATE)["2026-12-26"]["stats"]
