@@ -84,7 +84,9 @@ def sources(monkeypatch):
     def post(_url, **kwargs):
         call = kwargs["json"]["params"]
         if call["name"] == "nba_props":
-            return Reply(None, [FREE, {**FREE, "player": "Em Quadra", "phase": "live"}])
+            assert call["arguments"]["limit"] == 60  # sem limite, a fonte corta em 25
+            no_market = {"player": "Sem Linha", "stat": "pts", "phase": "pregame"}
+            return Reply(None, [FREE, {**FREE, "player": "Em Quadra", "phase": "live"}, no_market])
         asked.append(call["arguments"]["date"])
         return Reply(asked[-1])
 

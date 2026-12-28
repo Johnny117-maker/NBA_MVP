@@ -56,7 +56,12 @@ PROPLAB_STATUS = {
     "pending": "pendente", "hit": "ganha", "miss": "perdida", "void": "anulada", "push": "devolvida",
 }  # fmt: skip
 LAZYEDGE_MARKETS = {"pts": "pts", "reb": "reb", "ast": "ast", "3pm": "fg3m"}
-LAZYEDGE_PARTS = {"expected to hit": "Esperado", "edge": "Vantagem", "high risk": "Alto risco"}
+LAZYEDGE_PARTS = {
+    "expected to hit": "Esperado",
+    "edge": "Vantagem",
+    "high risk": "Alto risco",
+    "priced in": "Sem vantagem",
+}
 LAZYEDGE_RESULTS = {"won": "ganha", "lost": "perdida", "push": "devolvida"}
 
 
@@ -260,7 +265,7 @@ def lazyedge_picks(db_path: str | Path, today: str) -> dict[str, dict]:
     score: o LazyEdge não publica a nota palpite por palpite."""
     saved = get_state(db_path, PICKS_STATE + "lazyedge", {})
     if cache_get(db_path, PICKS_STATE + "lazyedge", CACHE_SECONDS) is None:
-        rows = _lazyedge("nba_props")
+        rows = _lazyedge("nba_props", limit=60)  # o máximo deles; sem isso vêm só 25
         picks = [
             {
                 "date": today,
@@ -278,7 +283,7 @@ def lazyedge_picks(db_path: str | Path, today: str) -> dict[str, dict]:
                 "value": None,
             }
             for r in (rows if isinstance(rows, list) else [])  # sem jogo no dia, vem só um aviso
-            if r["phase"] == "pregame"
+            if r["phase"] == "pregame" and "line" in r  # sem linha no mercado, é só projeção
         ]
         if picks:
             saved[today] = {_pick_key(pick): pick for pick in picks}
