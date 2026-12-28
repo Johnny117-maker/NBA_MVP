@@ -652,11 +652,15 @@ def _selected_bets(
     start: date | None = None,
     end: date | None = None,
     market: Annotated[list[Literal["pts", "reb", "ast", "outros"]] | None, Query()] = None,
+    group: Annotated[
+        list[Literal["Esperado", "Vantagem", "Sem vantagem", "Alto risco"]] | None, Query()
+    ] = None,
+    side: Annotated[list[Literal["Over", "Under", "win", "cover"]] | None, Query()] = None,
 ) -> pd.DataFrame:
     """Recorte dos segmentadores do Bet Tracker: o mesmo na lista e nas métricas."""
     if kind is not None and kind not in (*tracker.KINDS, tracker.AUTO_KIND, tracker.ALL_DAY_KIND):
         raise HTTPException(422, "Tipo inválido.")
-    return tracker.list_bets(tracker_path(), kind, start, end, market or ())
+    return tracker.list_bets(tracker_path(), kind, start, end, market or (), group or (), side or ())
 
 
 SelectedBets = Annotated[pd.DataFrame, Depends(_selected_bets)]
@@ -781,6 +785,14 @@ def external_comparison() -> dict:
 def external_source(source: Literal["proplab", "lazyedge"]) -> dict:
     """Tela de uma ferramenta: temporada, tipos de aposta e cada palpite publicado."""
     return clean(external_picks.source_report(db_path(), source, service.today_et()))
+
+
+@app.get("/api/external-picks/lazyedge/board")
+def lazyedge_board(day: date | None = None) -> dict:
+    """Betting Intelligence do LazyEdge: os palpites de um dia (padrão hoje) e o histórico por tipo."""
+    today = service.today_et()
+    ours = get_board()["cards"] if day in (None, today) else []  # odd das casas só nos jogos de hoje
+    return clean(external_picks.lazyedge_board(db_path(), today, day or today, ours))
 
 
 # ---------------------------------------------------------------- desempenho dos modelos

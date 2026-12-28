@@ -5,6 +5,7 @@ import {
   BarChart3,
   Brain,
   CalendarDays,
+  Crosshair,
   FlaskConical,
   Gauge,
   Layers,
@@ -42,6 +43,7 @@ export const NAV = [
   { href: "/tracker", label: "Bet Tracker", icon: NotebookPen },
   { href: "/comparativo", label: "Comparativo", icon: Scale },
   { href: "/lazyedge", label: "LazyEdge", icon: TrendingUp },
+  { href: "/lazyedge-betting", label: "LazyEdge Intelligence", icon: Crosshair },
   { href: "/proplab", label: "PropLab", icon: FlaskConical },
 ] as const;
 
@@ -51,7 +53,7 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <nav className="space-y-0.5" aria-label="Navegação principal">
       {NAV.map(({ href, label, icon: Icon }) => {
-        const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
+        const active = pathname === href;
         return (
           <Link
             key={href}

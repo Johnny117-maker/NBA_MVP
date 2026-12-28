@@ -67,7 +67,8 @@ voltada a apostas com valor esperado positivo:
   Overview, Jogos do Dia, Betting Intelligence, Player Props, Painel Props (últimos 10 jogos contra
   a linha, resumo e calculadora), Game Analysis, Parlay Builder,
   Player Explorer, Team Analytics, Model Performance, Bet Tracker e Comparativo (automáticas contra
-  o resultado publicado por PropLab e LazyEdge, com uma tela de palpites para cada um, filtrada por data e tipo de aposta).
+  o resultado publicado por PropLab e LazyEdge, com uma tela de palpites para cada um, filtrada por data, tipo de aposta, grupo e Over/Under, e a
+  LazyEdge Intelligence: indicações do dia, odd das casas e o que cada tipo de palpite rendeu).
 
 Requer Node.js 20+ além do Python. Em dois terminais:
 

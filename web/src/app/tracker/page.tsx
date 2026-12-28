@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Disclaimer, EmptyState, ErrorState, LoadingGrid, PageHeader, Section, StatTile } from "@/components/common";
-import { DateTypeFilter, NO_FILTER } from "@/components/date-type-filter";
+import { GROUPS, NO_FILTER, PickFilter, SIDES } from "@/components/pick-filter";
 import { api, type ApiError, useApi } from "@/lib/api";
 import { money, num, pct, shortDate, signedPct } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -24,6 +24,8 @@ interface Metrics {
 }
 interface Bet {
   id: number; game_date: string; matchup: string; kind: string; market: string; side: string; line: number | null;
+  /** Ausente no app aberto antes desta função; nulo sem odd. */
+  group?: string | null;
   selection: string; odds: number | null; bookmaker: string | null; probability: number; expected_value: number | null;
   stake: number; status: string; result_value: number | null; profit: number | null; closing_odds: number | null; closing_minutes: number | null;
 }
@@ -36,6 +38,7 @@ const KINDS = [
   ["todos_palpites", "Todos os palpites", "var(--chart-4)"],
 ] as const;
 const MARKETS = [["pts", "Pontos"], ["reb", "Rebotes"], ["ast", "Assistências"], ["outros", "Outros", "Vencedor, handicap, total e os demais mercados"]] as const;
+const ALL_SIDES = [...SIDES, ["win", "Vencedor"], ["cover", "Handicap"]] as const;
 const STATUS_TONE: Record<string, string> = { ganha: "text-positive", perdida: "text-negative", pendente: "text-muted-foreground", anulada: "text-grade-moderate", devolvida: "text-grade-moderate" };
 
 /** `onPick`: o nome vira botão e a tabela rola, porque lista todos os jogadores. */
@@ -78,10 +81,10 @@ function GroupTable<K extends string>({ title, hint, rows, labelKey, picked, onP
 export default function TrackerPage() {
   const [kind, setKind] = useState<string>("apostado");
   const [filter, setFilter] = useState(NO_FILTER);
-  const { start, end, types: markets } = filter;
+  const { start, end, types: markets, groups, sides } = filter;
   const [player, setPlayer] = useState<string | null>(null);
   const records = useRef<HTMLDivElement>(null);
-  const filters = new URLSearchParams([...(start ? [["start", start]] : []), ...(end ? [["end", end]] : []), ...markets.map((k) => ["market", k])]).toString();
+  const filters = new URLSearchParams([...(start ? [["start", start]] : []), ...(end ? [["end", end]] : []), ...markets.map((k) => ["market", k]), ...groups.map((k) => ["group", k]), ...sides.map((k) => ["side", k])]).toString();
   const metrics = useApi<Metrics>(`/api/bets/metrics?focus=${kind}&${filters}`);
   const bets = useApi<Bet[]>(`/api/bets?${filters}`);
   const [message, setMessage] = useState<string | null>(null);
@@ -103,6 +106,7 @@ export default function TrackerPage() {
   // API aberta antes de uma atualização ignora os filtros e devolve tudo: melhor avisar do que mostrar o recorte errado.
   const ignored = !bets.loading && !bets.error && (bets.data ?? []).some((b) =>
     (start && b.game_date < start) || (end && b.game_date > end) ||
+    (groups.length > 0 && !groups.includes(b.group ?? "")) || (sides.length > 0 && !sides.includes(b.side)) ||
     (markets.length > 0 && !markets.includes(MARKETS.some(([k]) => k === b.market) ? b.market : "outros")));
   const pickPlayer = (name: string) => { setPlayer(name); records.current?.scrollIntoView({ behavior: "smooth", block: "start" }); };
 
@@ -118,12 +122,12 @@ export default function TrackerPage() {
       {(metrics.error || bets.error) && <ErrorState error={(metrics.error || bets.error)!} onRetry={reload} />}
       {metrics.loading && !m && <LoadingGrid rows={4} className="xl:grid-cols-4" />}
 
-      <DateTypeFilter value={filter} onChange={setFilter} options={MARKETS}>
+      <PickFilter value={filter} onChange={setFilter} types={MARKETS} groups={GROUPS} sides={ALL_SIDES}>
         {m && (metrics.loading || bets.loading) && <span role="status" className="text-xs text-muted-foreground">Atualizando…</span>}
-      </DateTypeFilter>
+      </PickFilter>
       {ignored && (
         <p role="alert" className="rounded-xl border border-negative/40 bg-negative/10 px-4 py-3 text-sm">
-          Os filtros não foram aplicados: os números abaixo são de todas as datas e tipos. O app aberto é de antes desta função; feche e abra de novo.
+          Os filtros não foram aplicados: os números abaixo são de todos os registros. O app aberto é de antes desta função; feche e abra de novo.
         </p>
       )}
 
@@ -158,7 +162,7 @@ export default function TrackerPage() {
           </div>
         ) : (
           <EmptyState title={`Nenhum registro em “${kindLabel}”${filters ? " com esses filtros" : ""}`}>
-            {filters ? "Mude a data ou o tipo de aposta." : "Registre palpites pelos cards de Betting Intelligence."}
+            {filters ? "Tire ou troque algum filtro." : "Registre palpites pelos cards de Betting Intelligence."}
           </EmptyState>
         )
       )}
@@ -208,7 +212,7 @@ export default function TrackerPage() {
           <div className="overflow-x-auto rounded-xl border border-border bg-card">
             <table className="tabular w-full text-sm">
               <thead><tr className="border-b border-border text-xs text-muted-foreground">
-                {["Data", "Seleção", "Odd", "Prob.", "EV", "Unid.", "Status", "Lucro", "Fechamento", ""].map((h, i) => <th key={h + i} className={`px-3 py-2 font-medium ${i > 1 ? "text-right" : "text-left"}`}>{h}</th>)}
+                {["Data", "Seleção", "Grupo", "Odd", "Prob.", "EV", "Unid.", "Status", "Lucro", "Fechamento", ""].map((h, i) => <th key={h + i} className={`px-3 py-2 font-medium ${i > 1 ? "text-right" : "text-left"}`}>{h}</th>)}
               </tr></thead>
               <tbody>
                 {rows.map((b) => (
@@ -218,6 +222,7 @@ export default function TrackerPage() {
                       <span className="font-medium">{b.selection}</span>{" "}
                       <span className="text-xs text-muted-foreground">{b.market} {b.side} {b.line ?? ""} · {b.matchup}</span>
                     </td>
+                    <td className="px-3 py-2 text-right whitespace-nowrap text-muted-foreground">{b.group ?? "—"}</td>
                     <td className="px-3 py-2 text-right">{b.odds ? num(b.odds, 2) : <span className="text-xs text-grade-moderate">sem odd</span>}</td>
                     <td className="px-3 py-2 text-right">{pct(b.probability)}</td>
                     <td className="px-3 py-2 text-right">{signedPct(b.expected_value)}</td>

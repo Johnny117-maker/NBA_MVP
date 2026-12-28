@@ -10,7 +10,7 @@ import { ageLabel, num, pct, pp, signedPct, tipoff } from "@/lib/format";
 import { useParlay } from "@/lib/parlay-store";
 import { cn } from "@/lib/utils";
 
-function Metric({ label, value, tone, hint }: { label: string; value: string; tone?: "positive" | "negative"; hint?: string }) {
+export function Metric({ label, value, tone, hint }: { label: string; value: string; tone?: "positive" | "negative"; hint?: string }) {
   return (
     <div title={hint}>
       <p className="text-[11px] text-muted-foreground">{label}</p>

@@ -38,7 +38,7 @@ BOARD = {
     "slateDate": "2026-12-27", "picks": [PICK], "lastResults": {"date": "2026-12-26", "picks": [YESTERDAY]},
 }  # fmt: skip
 FREE = {
-    "player": "Jake LaRavia", "team": "LAL", "matchup": "MEM @ LAL", "stat": "reb", "line": 5.5,
+    "player": "Jake LaRavia", "team": "LAL", "matchup": "NO @ LAL", "stat": "reb", "line": 5.5,
     "side": "under", "our_chance": 0.69, "trading_at": 0.625, "part": "expected to hit", "phase": "pregame",
 }  # fmt: skip
 SEALS = {"seals": [
@@ -286,7 +286,7 @@ def test_arquivo_publico_guarda_a_linha_principal_do_dia_encerrado(tmp_path, sou
     saved = external_picks.get_state(db, state)
     assert [
         (p["selection"], p["side"], p["line"], p["odds"], p["probability"], p["group"], p["matchup"])
-        for p in saved["2026-12-26"].values()
+        for p in external_picks._listed(saved["2026-12-26"])
     ] == [
         ("Austin Reaves", "Over", 24.5, 2.2222, 0.6, "Alto risco", "MEM @ LAL"),
         ("Jake LaRavia", "Under", 5.5, 1.6667, 0.75, "Esperado", "MEM @ LAL"),
@@ -333,3 +333,55 @@ def test_arquivo_sobrescrito_volta_a_ser_lido_e_o_vazio_nao(tmp_path, sources, m
     )  # outro processo gravou por cima
     external_picks.lazyedge_sealed(feed, db, "2026-12-28")
     assert [seal for seal in asked if seal.isdigit()] == ["3", "1", "3"]
+
+
+def test_grupo_segue_a_regra_do_lazyedge():
+    # Props reais do jogo grátis de 2026-12-28 (chance, preço, grupo publicado), com os casos de fronteira.
+    for chance, price, group in [
+        (0.678, 0.71, "Esperado"), (0.601, 0.62, "Esperado"), (0.597, 0.53, "Vantagem"),
+        (0.532, 0.50, "Vantagem"), (0.565, 0.56, "Sem vantagem"), (0.522, 0.54, "Sem vantagem"),
+        (0.571, 0.49, "Alto risco"), (0.401, 0.37, "Alto risco"),
+    ]:  # fmt: skip
+        assert tracker.pick_group(chance, round(1 / price, 4)) == group
+    assert tracker.pick_group(0.585, round(1 / 0.575, 4)) == "Vantagem"  # 1 ponto exato
+    assert tracker.pick_group(0.7, None) is None and tracker.pick_group(0.7, float("nan")) is None
+
+
+def test_betting_intelligence_do_lazyedge(tmp_path, sources, monkeypatch):
+    db = tmp_path / "nba.db"
+    history = pd.DataFrame(
+        [("Jake LaRavia", "2026-12-24", 7.0), ("Jake LaRavia", "2026-12-26", 4.0),
+         ("Jake LaRavia", "2026-12-27", 9.0), ("Austin Reaves", "2026-12-26", 1.0)],
+        columns=["player_name", "game_date", "reb"],
+    ).assign(team="LAL", season="2026-27", opponent="MEM", minutes=30.0, pts=30.0)  # fmt: skip
+    history["game_date"] = pd.to_datetime(history["game_date"])
+    context = {"history": history, "team_table": history.drop_duplicates("game_date")}
+    monkeypatch.setattr(external_picks.service, "load_context", lambda _db: context)
+    ours = [
+        {"bet_type": "player", "selection": "Jake Laravia", "market": "reb", "side": side, "line": 5.5,
+         "odds": odds, "bookmaker": "Casa", "probability": 0.6}
+        for side, odds in (("Under", 1.8), ("Over", 2.0))
+    ]  # fmt: skip
+    today = date(2026, 12, 27)
+    report = external_picks.lazyedge_board(db, today, today, ours)
+    [card] = report["cards"]
+    assert card["matchup"] == "NOP @ LAL"  # sigla do nosso banco
+    assert card["top_pick"] and card["house"] == {"odds": 1.8, "bookmaker": "Casa", "probability": 0.6}
+    assert [g["value"] for g in card["profile"]["recent"]] == [7.0, 4.0]  # só jogos antes do dia pedido
+    past = external_picks.lazyedge_board(db, today, date(2026, 12, 26), [])["cards"]
+    assert [(p["selection"], p["status"], p["top_pick"], p["house"]) for p in past] == [
+        ("Jake LaRavia", "ganha", True, None), ("Austin Reaves", "ganha", True, None),
+    ]  # fmt: skip
+    record, groups = report["indicated"], {r["label"]: r for r in report["tables"][0]["rows"]}
+    assert (record["settled"], record["wins"], record["days"]) == (2, 2, 1)  # o dia de hoje não conta
+    assert record["profit"] == pytest.approx(0.6667 + 1.2222) and len(record["ci95"]) == 2
+    assert record["said"] == pytest.approx((0.75 + 0.6) / 2)
+    assert [groups[g]["settled"] for g in tracker.GROUPS] == [1, 0, 0, 1]
+    assert groups["Esperado"]["roi_after_fee"] == pytest.approx(0.6667 - 0.05 * 0.4, abs=1e-4)
+
+
+def test_lazyedge_nao_indica_under_com_a_projecao_acima_da_linha():
+    pick = external_picks._lazyedge_pick("2026-12-28", "NO @ TOR", FREE, "Under", 0.6, 0.7)
+    assert external_picks._lazyedge_top([pick | {"projection": 5.0}])
+    assert not external_picks._lazyedge_top([pick | {"projection": 6.0}])
+    assert not external_picks._lazyedge_top([pick | {"stat": "fg3m"}])  # o registro não mede cestas de 3

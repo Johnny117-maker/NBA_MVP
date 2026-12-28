@@ -4,7 +4,7 @@ import { ExternalLink } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { Disclaimer, EmptyState, ErrorState, LoadingGrid, PageHeader, Section, StatTile } from "@/components/common";
-import { DateTypeFilter, NO_FILTER } from "@/components/date-type-filter";
+import { GROUPS, NO_FILTER, PickFilter, SIDES } from "@/components/pick-filter";
 import { useApi } from "@/lib/api";
 import { dash, money, num, pct, shortDate, signed, signedPct } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -15,7 +15,7 @@ export interface ExternalPick {
   date: string; selection: string; matchup: string | null; market: string; side: string; line: number | null; odds: number | null;
   group: string; probability: number | null; status: string; value: number | null; profit: number | null;
 }
-interface Row { label: string; settled: number; wins: number; win_rate: number | null; profit: number | null; roi: number | null; price: number | null; roi_after_fee: number | null }
+export interface Row { label: string; settled: number; wins: number; win_rate: number | null; profit: number | null; roi: number | null; price: number | null; roi_after_fee: number | null }
 interface Game {
   date: string; matchup: string; score: string; winner: string; chance: number; winner_status: string | null;
   spread_team: string; spread_line: number | null; spread_status: string | null;
@@ -40,11 +40,11 @@ export function Heads({ labels }: { labels: string[] }) {
   );
 }
 
-function Status({ value }: { value: string | null }) {
+export function Status({ value }: { value: string | null }) {
   return <span className={cn("capitalize", value === "ganha" ? "text-positive" : value === "perdida" ? "text-negative" : "text-muted-foreground")}>{value ?? dash}</span>;
 }
 
-function Breakdown({ rows }: { rows: Row[] }) {
+export function Breakdown({ rows }: { rows: Row[] }) {
   const priced = rows.some((r) => r.price != null);
   const paid = rows.some((r) => r.profit != null);
   return (
@@ -54,7 +54,7 @@ function Breakdown({ rows }: { rows: Row[] }) {
         <tbody>
           {rows.map((r) => (
             <tr key={r.label} className={row}>
-              <th scope="row" className="px-3 py-2 text-left font-medium">{r.label}</th>
+              <th scope="row" className="px-3 py-2 text-left font-medium whitespace-nowrap">{r.label}</th>
               <td className={cell}>{num(r.settled, 0)}</td>
               <td className={cell}>{num(r.wins, 0)}</td>
               <td className={cell}>{pct(r.win_rate)}</td>
@@ -74,9 +74,12 @@ function Breakdown({ rows }: { rows: Row[] }) {
 function PickTable({ picks, fee }: { picks: ExternalPick[]; fee: number | null }) {
   const [filter, setFilter] = useState(NO_FILTER);
   const [limit, setLimit] = useState(PAGE);
-  const { start, end, types } = filter;
-  const options = [...new Set(picks.map((p) => p.market))].sort().map((name) => [name, name] as const);
-  const rows = picks.filter((p) => (!start || p.date >= start) && (!end || p.date <= end) && (!types.length || types.includes(p.market)));
+  const { start, end, types, groups, sides } = filter;
+  const names = (key: "market" | "group") => [...new Set(picks.map((p) => p[key]))].sort().map((name) => [name, name] as const);
+  const known = GROUPS.filter(([name]) => picks.some((p) => p.group === name)); // o PropLab tem selos próprios
+  const rows = picks.filter((p) =>
+    (!start || p.date >= start) && (!end || p.date <= end) && (!types.length || types.includes(p.market)) &&
+    (!groups.length || groups.includes(p.group)) && (!sides.length || sides.includes(p.side)));
   const closed = rows.filter((p) => p.status === "ganha" || p.status === "perdida");
   const wins = closed.filter((p) => p.status === "ganha").length;
   const paid = closed.filter((p) => p.odds != null && p.profit != null);
@@ -87,7 +90,7 @@ function PickTable({ picks, fee }: { picks: ExternalPick[]; fee: number | null }
   const chance = picks.some((p) => p.probability != null);
   return (
     <>
-      <DateTypeFilter value={filter} onChange={setFilter} options={options} />
+      <PickFilter value={filter} onChange={setFilter} types={names("market")} groups={known.length ? known : names("group")} sides={SIDES} />
       <div className={cn("grid grid-cols-2 gap-3", fee != null ? "lg:grid-cols-5" : "lg:grid-cols-4")}>
         <StatTile label="Palpites guardados" value={num(rows.length, 0)} detail={`${num(closed.length, 0)} fechados`} />
         <StatTile label="Acerto" value={pct(closed.length ? wins / closed.length : null)} detail={even != null ? `empata com ${pct(even)}` : undefined} />
@@ -95,7 +98,7 @@ function PickTable({ picks, fee }: { picks: ExternalPick[]; fee: number | null }
         <StatTile label="Retorno" value={signedPct(roi)} detail="lucro ÷ total apostado" tone={roi != null ? (roi >= 0 ? "positive" : "negative") : undefined} />
         {fee != null && <StatTile label="Retorno com a taxa" value={signedPct(net)} detail="estimativa" tone={net != null ? (net >= 0 ? "positive" : "negative") : undefined} />}
       </div>
-      {!rows.length && <EmptyState title="Nenhum palpite com esses filtros">Mude a data ou o tipo de aposta.</EmptyState>}
+      {!rows.length && <EmptyState title="Nenhum palpite com esses filtros">Tire ou troque algum filtro.</EmptyState>}
       <div className={cn(card, "max-h-160 overflow-y-auto", !rows.length && "hidden")}>
         <table className="tabular w-full text-sm">
           <Heads labels={["Palpite", "Data", "Grupo", ...(chance ? ["Chance"] : []), "Odd", "Fez", "Status", "Lucro"]} />

@@ -402,3 +402,17 @@ def test_contrato_do_comparativo(client, monkeypatch):  # noqa: F811
         "ExternalPick",
     )  # fmt: skip
     assert client.get("/api/external-picks/outra").status_code == 422
+    # web/src/app/lazyedge-betting/page.tsx — Report
+    page = client.get("/api/external-picks/lazyedge/board", params={"day": day}).json()
+    _has(
+        page,
+        {"error", "day", "today", "first", "exchange_fee", "cards", "indicated", "tables"},
+        "lazyedge-betting/Report",
+    )
+    assert page["day"] == day and page["cards"] == [] and page["indicated"]["ci95"] is None
+    _has(
+        page["indicated"],
+        {"settled", "wins", "win_rate", "price", "roi_after_fee", "days", "said"},
+        "indicated",
+    )
+    assert client.get("/api/external-picks/lazyedge/board", params={"day": "ontem"}).status_code == 422

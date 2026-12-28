@@ -724,5 +724,14 @@ def test_segmentadores_do_tracker_valem_para_a_lista_e_as_metricas(client):
     assert found(market="outros") == ["total", "pra"]
     assert found(market=["pts", "outros"], end="2026-12-24") == ["pts"]
     assert found(start="2026-12-30") == []
-    assert client.get("/api/bets", params={"market": "xyz"}).status_code == 422
+    tracker.add_bet(
+        main.tracker_path(),
+        common | dict(game_date="2026-12-27", game_key="2026-12-27:9", market="ast", bet_type="player",
+                      selection="J9", side="Under", odds=2.4),
+    )  # fmt: skip
+    assert found(side="Under") == ["ast"] and found(group="Alto risco") == ["ast"]
+    assert found(group="Esperado", side="Over", end="2026-12-24") == ["pts"]
+    assert found(group=["Vantagem", "Sem vantagem"]) == []
+    for unknown in ({"market": "xyz"}, {"group": "xyz"}, {"side": "xyz"}):
+        assert client.get("/api/bets", params=unknown).status_code == 422
     assert client.get("/api/bets/metrics", params={"start": "ontem"}).status_code == 422

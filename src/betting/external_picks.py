@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import pandas as pd
 import requests
 
 from ..daily_games import EASTERN
@@ -32,7 +34,8 @@ from ..entity_ids import normalized_name
 from ..live_providers import FeedClient, ProviderError, team_code
 from ..live_store import cache_get, cache_put, get_state, set_state
 from . import service, tracker
-from .markets import PROP_MARKETS
+from .grading import select_top_picks, under_against_projection
+from .markets import PROP_MARKETS, player_profile
 from .odds_feed import _decimal
 
 PROPLAB_URL = "https://nbaproplab.com/api/v1"
@@ -68,6 +71,9 @@ LAZYEDGE_PARTS = {
     "high risk": "Alto risco",
     "priced in": "Sem vantagem",
 }
+CHANCE_BANDS = {
+    "Até 55%": 0.55, "55% a 60%": 0.6, "60% a 65%": 0.65, "65% a 70%": 0.7, "70% ou mais": 1.01,
+}  # fmt: skip
 LAZYEDGE_RESULTS = {"won": "ganha", "lost": "perdida", "push": "devolvida"}
 
 
@@ -198,6 +204,8 @@ def _settle_and_save(db_path: str | Path, source: str, saved: dict[str, dict], t
 def _listed(picks: dict[str, dict]) -> list[dict]:
     return [
         pick
+        # Os arquivos públicos do LazyEdge não trazem o grupo: sai da mesma regra do jogo grátis.
+        | ({"group": tracker.pick_group(pick["probability"], pick["odds"])} if pick.get("seal") else {})
         | {
             "profit": None
             if pick["status"] == "pendente"
@@ -267,7 +275,7 @@ def lazyedge_days(db_path: str | Path, first: str, today: date) -> tuple[list[di
 
 
 def _lazyedge_pick(
-    day: str, matchup: str, r: dict, side: str, price: float | None, chance: float, group: str
+    day: str, matchup: str, r: dict, side: str, price: float | None, chance: float, **extra: Any
 ) -> dict:
     market = LAZYEDGE_MARKETS.get(r["stat"])
     return {
@@ -280,11 +288,10 @@ def _lazyedge_pick(
         "side": side,
         "line": r["line"],
         "odds": round(1 / price, 4) if price else None,
-        "group": group,
         "probability": chance,
         "status": "pendente",
         "value": None,
-    }
+    } | extra
 
 
 def _sealed_picks(day: str, game: dict) -> list[dict]:
@@ -298,11 +305,9 @@ def _sealed_picks(day: str, game: dict) -> list[dict]:
     for r in main.values():
         over = r["p_over"] >= 0.5
         price = r["market_over"] if over else 1 - r["market_over"]
-        # Mesma divisão do jogo grátis: o mercado concorda com o lado ou espera que ele perca.
-        group = "Esperado" if price >= 0.5 else "Alto risco"
         chance = round(r["p_over"] if over else 1 - r["p_over"], 4)
         matchup = f"{team_code(game['away'])} @ {team_code(game['home'])}"
-        picks.append(_lazyedge_pick(day, matchup, r, "Over" if over else "Under", price, chance, group))
+        picks.append(_lazyedge_pick(day, matchup, r, "Over" if over else "Under", price, chance))
     return picks
 
 
@@ -361,12 +366,15 @@ def lazyedge_picks(db_path: str | Path, today: str) -> dict[str, dict]:
         picks = [
             _lazyedge_pick(
                 today,
-                r["matchup"],
+                " @ ".join(team_code(team) for team in r["matchup"].split(" @ ")),
                 r,
                 r["side"].capitalize(),
                 r["trading_at"],
                 r["our_chance"],
-                LAZYEDGE_PARTS.get(r["part"], r["part"]),
+                group=LAZYEDGE_PARTS.get(r["part"], r["part"]),
+                projection=r.get("our_projection"),
+                minutes=r.get("projected_minutes"),
+                as_of=r.get("as_of"),
             )
             for r in (rows if isinstance(rows, list) else [])  # sem jogo no dia, vem só um aviso
             if r["phase"] == "pregame" and "line" in r  # sem linha no mercado, é só projeção
@@ -533,6 +541,115 @@ def source_report(db_path: str | Path, source: str, today: date) -> dict:
         "tables": tables,
         "picks": [pick for day in sorted(picks, reverse=True) for pick in _listed(picks[day])],
         "games": games,
+    }
+
+
+def _picks_row(label: str, picks: list[dict]) -> dict:
+    closed = [p for p in picks if p["status"] in ("ganha", "perdida") and p["odds"]]
+    if not closed:
+        return _row(label, 0, 0, None, 0)
+    n, wins = len(closed), sum(p["status"] == "ganha" for p in closed)
+    profit, price = sum(p["profit"] for p in closed), sum(1 / p["odds"] for p in closed) / n
+    return _row(label, n, wins, profit, n, price=price, roi_after_fee=profit / n - EXCHANGE_FEE * (1 - price))
+
+
+def _lazyedge_top(picks: list[dict]) -> list[dict]:
+    """Indicações de um dia, com os limites das nossas (`select_top_picks`) e a chance do LazyEdge."""
+    return select_top_picks(
+        [
+            pick
+            | {
+                "game_key": pick["matchup"],
+                "player_id": pick["selection"],
+                "hit_probability": pick["probability"],
+                "top_pick_eligible": pick["stat"] in tracker.MAIN_MARKETS
+                and not under_against_projection(pick["side"], pick.get("projection"), pick["line"]),
+            }
+            for pick in picks
+        ]
+    )
+
+
+def lazyedge_board(db_path: str | Path, today: date, day: date, ours: list[dict]) -> dict:
+    """Betting Intelligence do LazyEdge: palpites do dia com o histórico do jogador e, se a nossa consulta de
+    odds tiver o mesmo prop (`ours`: cards do quadro), a odd da casa; e o que cada tipo rendeu até ontem."""
+    from ..ml.registry import cluster_bootstrap
+
+    _, saved, errors = _load(db_path, "lazyedge", FeedClient(db_path), _season_start(db_path, today), today)
+    listed = {when: _listed(picks) for when, picks in saved.items()}
+    tops = {when: _lazyedge_top(picks) for when, picks in listed.items()}
+    past = [p for when, picks in listed.items() if when < today.isoformat() for p in picks]
+    indicated = [p for when, picks in tops.items() if when < today.isoformat() for p in picks]
+    closed = [p for p in indicated if p["status"] in ("ganha", "perdida")]
+
+    history = service.load_context(db_path)["history"]
+    players: dict[str, pd.DataFrame] = {}
+    if not history.empty:
+        rows = history.loc[
+            history["season"].eq(history["season"].max()) & history["game_date"].lt(pd.Timestamp(day))
+        ]
+        names = {name: normalized_name(name) for name in rows["player_name"].unique()}
+        players = {str(name): games for name, games in rows.groupby(rows["player_name"].map(names))}
+    house = {
+        (normalized_name(c["selection"]), c["market"], c["side"], c["line"]): {
+            key: c[key] for key in ("odds", "bookmaker", "probability")
+        }
+        for c in ours
+        if c["bet_type"] == "player" and c["odds"]
+    }
+    top = {_pick_key(p) for p in tops.get(day.isoformat(), [])}
+    cards = []
+    for pick in listed.get(day.isoformat(), []):
+        name = normalized_name(pick["selection"])
+        cards.append(
+            pick
+            | {
+                "top_pick": _pick_key(pick) in top,
+                "house": house.get((name, pick["stat"], pick["side"], pick["line"])),
+                "profile": player_profile(players[name], pick["stat"], games=10)
+                if name in players and pick["stat"]
+                else None,
+            }
+        )
+
+    def table(title: str, labels: Iterable[str], kind: Callable[[dict], str | None]) -> dict:
+        return {
+            "title": title,
+            "rows": [_picks_row(label, [p for p in past if kind(p) == label]) for label in labels],
+        }
+
+    return {
+        "error": _error(errors),
+        "day": day.isoformat(),
+        "today": today.isoformat(),
+        "first": min(saved, default=None),
+        "exchange_fee": EXCHANGE_FEE,
+        "cards": sorted(cards, key=lambda c: (not c["top_pick"], -c["probability"])),
+        "indicated": _picks_row("Indicações", indicated)
+        | {
+            "days": len({p["date"] for p in closed}),
+            "said": float(np.mean([p["probability"] for p in closed])) if closed else None,
+            "ci95": cluster_bootstrap(
+                np.array([p["profit"] for p in closed]),
+                np.array([f"{p['date']}|{p['matchup']}" for p in closed]),
+            )
+            if closed
+            else None,
+        },
+        "tables": [
+            table("Por grupo", tracker.GROUPS, lambda p: p["group"]),
+            table(
+                "Por faixa de chance",
+                CHANCE_BANDS,
+                lambda p: next(label for label, top in CHANCE_BANDS.items() if p["probability"] < top),
+            ),
+            table("Por palpite", ("Over", "Under"), lambda p: p["side"]),
+            table(
+                "Por tipo de aposta",
+                [PROP_MARKETS[m].label for m in tracker.MAIN_MARKETS],
+                lambda p: p["market"],
+            ),
+        ],
     }
 
 

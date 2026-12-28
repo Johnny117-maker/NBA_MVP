@@ -32,6 +32,7 @@ AUTO_KIND = "automatico"
 ALL_DAY_KIND = "todos_palpites"
 MAIN_MARKETS = ("pts", "reb", "ast")
 OTHER_MARKETS = "outros"  # no filtro por mercado: tudo o que não é `MAIN_MARKETS`
+GROUPS = ("Esperado", "Vantagem", "Sem vantagem", "Alto risco")  # ver `pick_group`
 STATUSES = ("pendente", "ganha", "perdida", "devolvida", "anulada")
 
 _SNAPSHOT_TABLE = """
@@ -207,18 +208,34 @@ def add_all_day_bets(path: str | Path, bets: list[dict]) -> int:
     return added
 
 
+def pick_group(chance: float, odds: float | None) -> str | None:
+    """Grupo do palpite pela regra do LazyEdge (conferida em 49 de 49 props dele em 2026-12-28). Alto risco: o
+    preço espera que ele perca (odd acima de 2,00). Esperado: chance de 60% ou mais. Dos demais, Vantagem
+    quando a chance passa do acerto que empata em 1 ponto ou mais. Sem odd não há grupo."""
+    if not odds or pd.isna(odds):
+        return None
+    if odds > 2:
+        return "Alto risco"
+    if chance >= 0.6:
+        return "Esperado"
+    return "Vantagem" if round(chance - 1 / odds, 4) >= 0.01 else "Sem vantagem"
+
+
 def list_bets(
     path: str | Path,
     kind: str | None = None,
     start: date | None = None,
     end: date | None = None,
     markets: Collection[str] = (),
+    groups: Collection[str] = (),
+    sides: Collection[str] = (),
 ) -> pd.DataFrame:
-    """Registros por data do jogo (`start` e `end` inclusive) e mercado; sem filtro, todos."""
+    """Registros por data do jogo (`start` e `end` inclusive), mercado, grupo e lado; sem filtro, todos."""
     with connect(path) as connection:
         frame = pd.read_sql_query("SELECT * FROM bets ORDER BY game_date, id", connection)
     frame.loc[frame["origin"].eq("auto"), "kind"] = AUTO_KIND
     frame.loc[frame["origin"].eq("auto_todas"), "kind"] = ALL_DAY_KIND
+    frame["group"] = [pick_group(p, o) for p, o in zip(frame["probability"], frame["odds"], strict=True)]
     if start:
         frame = frame.loc[frame["game_date"].ge(start.isoformat())]
     if end:
@@ -226,6 +243,10 @@ def list_bets(
     if markets:
         group = frame["market"].where(frame["market"].isin(MAIN_MARKETS), OTHER_MARKETS)
         frame = frame.loc[group.isin(markets)]
+    if groups:
+        frame = frame.loc[frame["group"].isin(groups)]
+    if sides:
+        frame = frame.loc[frame["side"].isin(sides)]
     return frame.loc[frame["kind"].eq(kind)].reset_index(drop=True) if kind else frame
 
 
