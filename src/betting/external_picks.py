@@ -52,6 +52,10 @@ PICKS_STATE = "external:picks:"  # + fonte: {dia: {chave: palpite}}
 # Taxa de quem aceita o preço, por contrato: 5% × preço × (1 − preço) na Polymarket (esportes) e 7% na Kalshi.
 # Vista em 2026-12-27; vale a menor das duas, para não exagerar o desconto.
 EXCHANGE_FEE = 0.05
+# Regra do dono para apostar um palpite do LazyEdge, contada desde RULE_FIRST. Trocar um dos números mistura
+# duas regras no mesmo resultado: troque a data junto.
+RULE_CHANCE, RULE_ODDS, RULE_FIRST = 0.65, 1.53, "2026-12-28"
+RULE_SOURCE = "lazyedge:rule"
 GRADING_DAYS = 2  # depois disso a nota do dia não muda mais: sem resultado, ele não teve palpite
 # Dois pedidos ao mesmo tempo (duas telas, ou a mesma em modo de desenvolvimento) passariam do limite juntos.
 _LAZYEDGE_LOCK = threading.Lock()
@@ -385,6 +389,35 @@ def lazyedge_picks(db_path: str | Path, today: str) -> dict[str, dict]:
     return _settle_and_save(db_path, "lazyedge", saved, today)
 
 
+def lazyedge_rule(db_path: str | Path, today: str) -> dict[str, dict]:
+    """Palpites do jogo grátis que cumprem a regra, um por jogador, com a melhor odd das casas.
+
+    Cada um fica como estava na primeira vez em que cumpriu: é o que dava para apostar. O arquivo público do
+    dia seguinte traz outro número e a odd muda, e nenhum dos dois mexe no que já foi guardado."""
+    kept = get_state(db_path, PICKS_STATE + RULE_SOURCE, {})
+    for day, picks in get_state(db_path, PICKS_STATE + "lazyedge", {}).items():
+        free = [
+            p
+            for p in picks.values()
+            if day >= RULE_FIRST
+            and not p.get("seal")
+            and p["stat"] in tracker.MAIN_MARKETS
+            and p["probability"] >= RULE_CHANCE
+            and (p.get("projection") is None or (p["projection"] > p["line"]) == (p["side"] == "Over"))
+        ]
+        if not free:
+            continue
+        quotes = get_state(db_path, f"odds_board:{day}", []) or []
+        best = {(q["selection_key"], q["line"]): q for q in sorted(quotes, key=lambda q: q["odds"])}
+        for p in sorted(free, key=lambda p: -p["probability"]):
+            name = normalized_name(p["selection"])
+            quote = best.get((f"{name}|{p['stat']}|{p['side']}", p["line"]))
+            if quote and quote["odds"] >= RULE_ODDS:
+                house = {key: quote[key] for key in ("odds", "bookmaker")} | {"odds_at": quote["updated_at"]}
+                kept.setdefault(day, {}).setdefault(name, p | house)
+    return _settle_and_save(db_path, RULE_SOURCE, kept, today)
+
+
 def lazyedge_games(client: FeedClient) -> list[dict]:
     """Vencedor, spread e total de todos os jogos da temporada, com o resultado publicado."""
     table = client.get("LazyEdge", LAZYEDGE_GAMES_URL, headers=AGENT, ttl=CACHE_SECONDS, csv=True)
@@ -464,8 +497,12 @@ def _load(
         with _LAZYEDGE_LOCK:
             daily, failure = lazyedge_days(db_path, first, today)
             errors += [failure] if failure else []
+            # Antes também: o arquivo público troca os números do jogo grátis de ontem, e a tarefa diária
+            # consulta as odds depois de passar por aqui.
+            _attempt(errors, lazyedge_rule, db_path, today.isoformat())
             _attempt(errors, lazyedge_sealed, client, db_path, today.isoformat())
             picks = _attempt(errors, lazyedge_picks, db_path, today.isoformat())
+            _attempt(errors, lazyedge_rule, db_path, today.isoformat())
     if picks is None:  # fonte fora do ar: vale o que já estava guardado
         picks = get_state(db_path, PICKS_STATE + source, {})
     return daily or [], picks, errors
@@ -553,6 +590,23 @@ def _picks_row(label: str, picks: list[dict]) -> dict:
     return _row(label, n, wins, profit, n, price=price, roi_after_fee=profit / n - EXCHANGE_FEE * (1 - price))
 
 
+def _record(label: str, picks: list[dict]) -> dict:
+    """Resultado de uma lista de indicações, com a chance que o LazyEdge dizia e a margem de erro por jogo."""
+    from ..ml.registry import cluster_bootstrap
+
+    closed = [p for p in picks if p["status"] in ("ganha", "perdida")]
+    return _picks_row(label, picks) | {
+        "days": len({p["date"] for p in closed}),
+        "said": float(np.mean([p["probability"] for p in closed])) if closed else None,
+        "ci95": cluster_bootstrap(
+            np.array([p["profit"] for p in closed]),
+            np.array([f"{p['date']}|{p['matchup']}" for p in closed]),
+        )
+        if closed
+        else None,
+    }
+
+
 def _lazyedge_top(picks: list[dict]) -> list[dict]:
     """Indicações de um dia, com os limites das nossas (`select_top_picks`) e a chance do LazyEdge."""
     return select_top_picks(
@@ -573,14 +627,15 @@ def _lazyedge_top(picks: list[dict]) -> list[dict]:
 def lazyedge_board(db_path: str | Path, today: date, day: date, ours: list[dict]) -> dict:
     """Betting Intelligence do LazyEdge: palpites do dia com o histórico do jogador e, se a nossa consulta de
     odds tiver o mesmo prop (`ours`: cards do quadro), a odd da casa; e o que cada tipo rendeu até ontem."""
-    from ..ml.registry import cluster_bootstrap
-
     _, saved, errors = _load(db_path, "lazyedge", FeedClient(db_path), _season_start(db_path, today), today)
     listed = {when: _listed(picks) for when, picks in saved.items()}
     tops = {when: _lazyedge_top(picks) for when, picks in listed.items()}
     past = [p for when, picks in listed.items() if when < today.isoformat() for p in picks]
     indicated = [p for when, picks in tops.items() if when < today.isoformat() for p in picks]
-    closed = [p for p in indicated if p["status"] in ("ganha", "perdida")]
+    rule = {
+        when: _listed(picks)
+        for when, picks in sorted(get_state(db_path, PICKS_STATE + RULE_SOURCE, {}).items(), reverse=True)
+    }
 
     history = service.load_context(db_path)["history"]
     players: dict[str, pd.DataFrame] = {}
@@ -598,6 +653,7 @@ def lazyedge_board(db_path: str | Path, today: date, day: date, ours: list[dict]
         if c["bet_type"] == "player" and c["odds"]
     }
     top = {_pick_key(p) for p in tops.get(day.isoformat(), [])}
+    ruled = {_pick_key(p): p for p in rule.get(day.isoformat(), [])}
     cards = []
     for pick in listed.get(day.isoformat(), []):
         name = normalized_name(pick["selection"])
@@ -605,6 +661,7 @@ def lazyedge_board(db_path: str | Path, today: date, day: date, ours: list[dict]
             pick
             | {
                 "top_pick": _pick_key(pick) in top,
+                "rule": ruled.get(_pick_key(pick)),
                 "house": house.get((name, pick["stat"], pick["side"], pick["line"])),
                 "profile": player_profile(players[name], pick["stat"], games=10)
                 if name in players and pick["stat"]
@@ -625,16 +682,13 @@ def lazyedge_board(db_path: str | Path, today: date, day: date, ours: list[dict]
         "first": min(saved, default=None),
         "exchange_fee": EXCHANGE_FEE,
         "cards": sorted(cards, key=lambda c: (not c["top_pick"], -c["probability"])),
-        "indicated": _picks_row("Indicações", indicated)
+        "indicated": _record("Indicações", indicated),
+        "rule": _record("Regra", [p for picks in rule.values() for p in picks])
         | {
-            "days": len({p["date"] for p in closed}),
-            "said": float(np.mean([p["probability"] for p in closed])) if closed else None,
-            "ci95": cluster_bootstrap(
-                np.array([p["profit"] for p in closed]),
-                np.array([f"{p['date']}|{p['matchup']}" for p in closed]),
-            )
-            if closed
-            else None,
+            "chance": RULE_CHANCE,
+            "odds": RULE_ODDS,
+            "first": RULE_FIRST,
+            "picks": [p for picks in rule.values() for p in picks],
         },
         "tables": [
             table("Por grupo", tracker.GROUPS, lambda p: p["group"]),

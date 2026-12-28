@@ -70,6 +70,33 @@ export function Breakdown({ rows }: { rows: Row[] }) {
   );
 }
 
+export function PickRows({ picks, chance }: { picks: ExternalPick[]; chance: boolean }) {
+  return (
+    <div className={cn(card, "max-h-160 overflow-y-auto", !picks.length && "hidden")}>
+      <table className="tabular w-full text-sm">
+        <Heads labels={["Palpite", "Data", "Grupo", ...(chance ? ["Chance"] : []), "Odd", "Fez", "Status", "Lucro"]} />
+        <tbody>
+          {picks.map((p) => (
+            <tr key={`${p.date}|${p.selection}|${p.market}|${p.side}|${p.line}`} className={row}>
+              <td className="px-3 py-2">
+                <span className="font-medium">{p.selection}</span>{" "}
+                <span className="text-xs text-muted-foreground">{p.market} {p.side} {num(p.line)}{p.matchup && ` · ${p.matchup}`}</span>
+              </td>
+              <td className={cn(cell, "text-muted-foreground")}>{shortDate(p.date)}</td>
+              <td className={cn(cell, "text-muted-foreground")}>{p.group}</td>
+              {chance && <td className={cell}>{pct(p.probability, 0)}</td>}
+              <td className={cell}>{num(p.odds, 2)}</td>
+              <td className={cell}>{num(p.value, 0)}</td>
+              <td className={cell}><Status value={p.status} /></td>
+              <td className={cn(cell, p.profit != null && tone(p.profit))}>{money(p.profit)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 /** `fee`: taxa sobre preço × chance de perder dos mercados de previsão; `null` = odd de casa de aposta. */
 function PickTable({ picks, fee }: { picks: ExternalPick[]; fee: number | null }) {
   const [filter, setFilter] = useState(NO_FILTER);
@@ -99,28 +126,7 @@ function PickTable({ picks, fee }: { picks: ExternalPick[]; fee: number | null }
         {fee != null && <StatTile label="Retorno com a taxa" value={signedPct(net)} detail="estimativa" tone={net != null ? (net >= 0 ? "positive" : "negative") : undefined} />}
       </div>
       {!rows.length && <EmptyState title="Nenhum palpite com esses filtros">Tire ou troque algum filtro.</EmptyState>}
-      <div className={cn(card, "max-h-160 overflow-y-auto", !rows.length && "hidden")}>
-        <table className="tabular w-full text-sm">
-          <Heads labels={["Palpite", "Data", "Grupo", ...(chance ? ["Chance"] : []), "Odd", "Fez", "Status", "Lucro"]} />
-          <tbody>
-            {rows.slice(0, limit).map((p) => (
-              <tr key={`${p.date}|${p.selection}|${p.market}|${p.side}|${p.line}`} className={row}>
-                <td className="px-3 py-2">
-                  <span className="font-medium">{p.selection}</span>{" "}
-                  <span className="text-xs text-muted-foreground">{p.market} {p.side} {num(p.line)}{p.matchup && ` · ${p.matchup}`}</span>
-                </td>
-                <td className={cn(cell, "text-muted-foreground")}>{shortDate(p.date)}</td>
-                <td className={cn(cell, "text-muted-foreground")}>{p.group}</td>
-                {chance && <td className={cell}>{pct(p.probability, 0)}</td>}
-                <td className={cell}>{num(p.odds, 2)}</td>
-                <td className={cell}>{num(p.value, 0)}</td>
-                <td className={cell}><Status value={p.status} /></td>
-                <td className={cn(cell, p.profit != null && tone(p.profit))}>{money(p.profit)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <PickRows picks={rows.slice(0, limit)} chance={chance} />
       {rows.length > limit && (
         <button type="button" onClick={() => setLimit(limit + PAGE)} className="rounded-lg border border-border bg-card px-3 py-2 text-sm hover:bg-accent">
           Mostrar mais ({num(limit, 0)} de {num(rows.length, 0)})

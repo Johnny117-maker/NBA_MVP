@@ -385,3 +385,52 @@ def test_lazyedge_nao_indica_under_com_a_projecao_acima_da_linha():
     assert external_picks._lazyedge_top([pick | {"projection": 5.0}])
     assert not external_picks._lazyedge_top([pick | {"projection": 6.0}])
     assert not external_picks._lazyedge_top([pick | {"stat": "fg3m"}])  # o registro não mede cestas de 3
+
+
+def test_regra_de_aposta_guarda_o_palpite_como_estava_quando_cumpriu(tmp_path, monkeypatch):
+    db, day = tmp_path / "nba.db", "2026-12-28"
+    history = pd.DataFrame(
+        {"player_name": ["Jake LaRavia"], "game_date": pd.to_datetime([day]), "reb": [4.0], "team": ["LAL"],
+         "season": ["2026-27"], "opponent": ["NOP"], "minutes": [30.0]}
+    )  # fmt: skip
+    context = {"history": history, "team_table": history}
+    monkeypatch.setattr(external_picks.service, "load_context", lambda _db: context)
+
+    def pick(player: str, chance: float, stat: str = "reb", **extra) -> dict:
+        row = FREE | {"player": player, "stat": stat}
+        return external_picks._lazyedge_pick(day, "NOP @ LAL", row, "Under", 0.6, chance, **extra)
+
+    def store(picks: list[dict], odds: dict[str, float], line: float = 5.5) -> None:
+        external_picks.set_state(
+            db, "external:picks:lazyedge", {day: {external_picks._pick_key(p): p for p in picks}}
+        )
+        quotes = [
+            {"selection_key": f"{key}|Under", "line": line, "odds": price, "bookmaker": book,
+             "updated_at": day}
+            for key, best in odds.items()
+            for book, price in (("Pior", best - 0.05), ("Melhor", best))
+        ]  # fmt: skip
+        external_picks.set_state(db, f"odds_board:{day}", quotes)
+
+    picks = [
+        pick("Jake LaRavia", 0.65, projection=4.1), pick("Jake LaRavia", 0.8, "pts"),  # só rebote tem odd
+        pick("Chance Baixa", 0.649), pick("Odd Baixa", 0.9), pick("Projeção Contra", 0.7, projection=6.0),
+        pick("Cesta Três", 0.7, "3pm"), pick("Do Arquivo", 0.7, seal=9),
+    ]  # fmt: skip
+    odds = {
+        "jakelaravia|reb": 1.53, "chancebaixa|reb": 1.9, "oddbaixa|reb": 1.52, "projecaocontra|reb": 1.9,
+        "cestatres|fg3m": 1.9, "doarquivo|reb": 1.9,
+    }  # fmt: skip
+    store(picks, odds, line=6.5)
+    assert external_picks.lazyedge_rule(db, day) == {}  # outra linha não serve
+    store(picks, odds)
+    [(name, kept)] = external_picks.lazyedge_rule(db, day)[day].items()
+    assert (name, kept["odds"], kept["bookmaker"], kept["status"]) == (
+        "jakelaravia", 1.53, "Melhor", "pendente",
+    )  # fmt: skip
+    # No dia seguinte o arquivo público troca o número: o guardado não muda e fecha na odd da casa.
+    store([pick("Jake LaRavia", 0.55, seal=9)], {"jakelaravia|reb": 2.5})
+    kept = external_picks.lazyedge_rule(db, "2026-12-29")[day]["jakelaravia"]
+    assert (kept["probability"], kept["odds"], kept["status"], kept["value"]) == (0.65, 1.53, "ganha", 4.0)
+    record = external_picks._record("Regra", external_picks._listed({"x": kept}))
+    assert (record["settled"], record["days"]) == (1, 1) and record["profit"] == pytest.approx(0.53)
