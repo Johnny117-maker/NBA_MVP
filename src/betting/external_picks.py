@@ -18,6 +18,7 @@ existem como total por noite e por tipo.
 from __future__ import annotations
 
 import json
+import math
 import threading
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -56,6 +57,15 @@ EXCHANGE_FEE = 0.05
 # duas regras no mesmo resultado: troque a data junto.
 RULE_CHANCE, RULE_ODDS, RULE_FIRST = 0.65, 1.53, "2026-12-28"
 RULE_SOURCE = "lazyedge:rule"
+# Vantagem deste tamanho é preço de linha sem negócio: em 02/12/2026, Over 5,5 assistências de um jogador
+# aparecia a 74% e Over 3,5 a 4%. Até 27/12 são 29 palpites, 17 deles impossíveis diante das outras linhas do
+# jogador; abaixo deste corte, 1 em 9.408.
+PHANTOM_EDGE = 0.25
+# As melhores do dia. Montadas com os palpites de 16/11 a 27/12/2026: só o que vem depois é prova.
+BEST_LIMIT, BEST_CHANCE, BEST_FIRST = 50, 0.6, "2026-12-28"
+# Chance corrigida: logit = a + b × logit(preço) + c × logit(chance deles), ajustada nos mesmos dias (9.408
+# palpites) e puxada de leve para o preço puro. A chance deles sozinha exagera.
+REAL_CHANCE = (-0.0319, 0.8991, 0.1869)
 GRADING_DAYS = 2  # depois disso a nota do dia não muda mais: sem resultado, ele não teve palpite
 # Dois pedidos ao mesmo tempo (duas telas, ou a mesma em modo de desenvolvimento) passariam do limite juntos.
 _LAZYEDGE_LOCK = threading.Lock()
@@ -205,7 +215,14 @@ def _settle_and_save(db_path: str | Path, source: str, saved: dict[str, dict], t
     return saved
 
 
+def _phantom(pick: dict) -> bool:
+    return bool(
+        pick["probability"] and pick["odds"] and pick["probability"] - 1 / pick["odds"] >= PHANTOM_EDGE
+    )
+
+
 def _listed(picks: dict[str, dict]) -> list[dict]:
+    """O que as telas mostram e medem: grupo e lucro de cada palpite, sem os de preço que não existia."""
     return [
         pick
         # Os arquivos públicos do LazyEdge não trazem o grupo: sai da mesma regra do jogo grátis.
@@ -216,6 +233,7 @@ def _listed(picks: dict[str, dict]) -> list[dict]:
             else tracker._profit(pick["status"], 1.0, pick["odds"])
         }
         for pick in picks.values()
+        if not _phantom(pick)
     ]
 
 
@@ -607,6 +625,35 @@ def _record(label: str, picks: list[dict]) -> dict:
     }
 
 
+def _real_chance(chance: float, odds: float) -> float:
+    def logit(p: float) -> float:
+        p = min(max(p, 0.01), 0.99)  # chance ou preço de 100% daria infinito
+        return math.log(p / (1 - p))
+
+    base, price, said = REAL_CHANCE
+    return 1 / (1 + math.exp(-(base + price * logit(1 / odds) + said * logit(chance))))
+
+
+BEST_ORDERS: dict[str, tuple[str, Callable[[dict], float]]] = {
+    "balance": ("Equilíbrio", lambda p: p["probability"]),
+    "hit": ("Mais acerto", lambda p: _real_chance(p["probability"], p["odds"])),
+    "edge": ("Maior vantagem", lambda p: p["probability"] - 1 / p["odds"]),
+}
+
+
+def _lazyedge_best(picks: list[dict], order: str) -> list[dict]:
+    """As melhores de um dia: chance de 60% ou mais, acima do acerto que empata. Pode ter menos de 50."""
+    good = [
+        p
+        for p in picks
+        if p["stat"] in tracker.MAIN_MARKETS
+        and p["odds"]
+        and p["probability"] >= BEST_CHANCE
+        and round(p["probability"] - 1 / p["odds"], 3) > 0  # a odd guardada é arredondada
+    ]
+    return sorted(good, key=BEST_ORDERS[order][1], reverse=True)[:BEST_LIMIT]
+
+
 def _lazyedge_top(picks: list[dict]) -> list[dict]:
     """Indicações de um dia, com os limites das nossas (`select_top_picks`) e a chance do LazyEdge."""
     return select_top_picks(
@@ -632,6 +679,9 @@ def lazyedge_board(db_path: str | Path, today: date, day: date, ours: list[dict]
     tops = {when: _lazyedge_top(picks) for when, picks in listed.items()}
     past = [p for when, picks in listed.items() if when < today.isoformat() for p in picks]
     indicated = [p for when, picks in tops.items() if when < today.isoformat() for p in picks]
+    best = {
+        order: {when: _lazyedge_best(picks, order) for when, picks in listed.items()} for order in BEST_ORDERS
+    }
     rule = {
         when: _listed(picks)
         for when, picks in sorted(get_state(db_path, PICKS_STATE + RULE_SOURCE, {}).items(), reverse=True)
@@ -653,6 +703,10 @@ def lazyedge_board(db_path: str | Path, today: date, day: date, ours: list[dict]
         if c["bet_type"] == "player" and c["odds"]
     }
     top = {_pick_key(p) for p in tops.get(day.isoformat(), [])}
+    ranks: dict[str, dict[str, int]] = {}
+    for order, days in best.items():
+        for place, p in enumerate(days.get(day.isoformat(), []), 1):
+            ranks.setdefault(_pick_key(p), {})[order] = place
     ruled = {_pick_key(p): p for p in rule.get(day.isoformat(), [])}
     cards = []
     for pick in listed.get(day.isoformat(), []):
@@ -662,6 +716,8 @@ def lazyedge_board(db_path: str | Path, today: date, day: date, ours: list[dict]
             | {
                 "top_pick": _pick_key(pick) in top,
                 "rule": ruled.get(_pick_key(pick)),
+                "best": ranks.get(_pick_key(pick)),
+                "real_chance": _real_chance(pick["probability"], pick["odds"]) if pick["odds"] else None,
                 "house": house.get((name, pick["stat"], pick["side"], pick["line"])),
                 "profile": player_profile(players[name], pick["stat"], games=10)
                 if name in players and pick["stat"]
@@ -683,6 +739,20 @@ def lazyedge_board(db_path: str | Path, today: date, day: date, ours: list[dict]
         "exchange_fee": EXCHANGE_FEE,
         "cards": sorted(cards, key=lambda c: (not c["top_pick"], -c["probability"])),
         "indicated": _record("Indicações", indicated),
+        "best": [
+            {
+                "key": order,
+                "label": BEST_ORDERS[order][0],
+                "rows": [
+                    _record(label, [p for when, ps in days.items() if start <= when < end for p in ps])
+                    for label, start, end in (
+                        ("Dias usados para montar a lista", "", BEST_FIRST),
+                        ("Dias novos", BEST_FIRST, today.isoformat()),
+                    )
+                ],
+            }
+            for order, days in best.items()
+        ],
         "rule": _record("Regra", [p for picks in rule.values() for p in picks])
         | {
             "chance": RULE_CHANCE,

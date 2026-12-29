@@ -6,7 +6,7 @@ import { useState } from "react";
 
 import { LineVsProjection, Sparkline } from "@/components/charts";
 import { Disclaimer, EmptyState, ErrorState, LoadingGrid, matchesName, PageHeader, PlayerSearch, Section, StatTile } from "@/components/common";
-import { Breakdown, type ExternalPick, PickRows, type Row, Status } from "@/components/external-source";
+import { Breakdown, card, type ExternalPick, Heads, PickRows, type Row, Status, tone } from "@/components/external-source";
 import { Metric } from "@/components/opportunity-card";
 import { Chips, dateInput, GROUPS, SIDES } from "@/components/pick-filter";
 import { type Profile, useApi } from "@/lib/api";
@@ -18,6 +18,10 @@ interface RulePick extends ExternalPick { bookmaker: string; odds_at: string | n
 interface Pick extends ExternalPick {
   top_pick: boolean;
   rule?: RulePick | null;
+  /** Posição na lista das melhores do dia, por ordem; `null` fora dela. */
+  best?: { [order: string]: number } | null;
+  /** Chance corrigida pelo preço e pelos acertos passados. */
+  real_chance?: number | null;
   /** Só no jogo grátis do dia: os arquivos dos outros jogos trazem apenas linha, chance e preço. */
   projection?: number | null; minutes?: number | null; as_of?: string | null;
   /** O mesmo prop na nossa consulta de odds; `probability` é a do nosso motor. */
@@ -28,7 +32,8 @@ type TrackRecord = Row & { days: number; said: number | null; ci95: [number, num
 interface Report {
   error: string | null; day: string; today: string; first: string | null; exchange_fee: number; cards: Pick[];
   indicated: TrackRecord;
-  /** Ausente se a API aberta for de antes da regra. */
+  /** Ausentes se a API aberta for mais antiga que a tela. */
+  best?: { key: string; label: string; rows: TrackRecord[] }[];
   rule?: TrackRecord & { chance: number; odds: number; first: string; picks: RulePick[] };
   tables: { title: string; rows: Row[] }[];
 }
@@ -37,14 +42,54 @@ const MARKETS = [["Pontos", "Pontos"], ["Rebotes", "Rebotes"], ["Assistências",
 const signTone = (value: number | null) => (value == null ? undefined : value >= 0 ? "positive" : "negative");
 
 const FEW = 30; // com menos que isso, a margem de erro não diz nada
+const ORDER_HINTS: { [order: string]: string } = {
+  balance: "Primeiro as de maior chance segundo o LazyEdge",
+  hit: "Primeiro as de maior chance corrigida: as que mais acertam, com odd menor",
+  edge: "Primeiro as de maior vantagem sobre o preço: pagam mais por acerto, mas erram mais, e no passado lucraram menos que as outras duas ordens",
+};
+const recentHits = (pick: Pick) => {
+  const recent = pick.profile?.recent ?? [], line = pick.line ?? 0;
+  return `${recent.filter((g) => (pick.side === "Over" ? g.value > line : g.value < line)).length}/${recent.length}`;
+};
+
+function BestTable({ picks, order, fee }: { picks: Pick[]; order: string; fee: number }) {
+  const cell = "px-3 py-2 text-right";
+  return (
+    <div className={card}>
+      <table className="tabular w-full text-sm">
+        <Heads labels={["Palpite", "Chance corrigida", "Ele diz", "Empata com", "Odd", "Retorno com a taxa", "Nas casas", "Bateu", "Resultado"]} />
+        <tbody>
+          {picks.map((p) => {
+            const back = p.odds && p.real_chance != null ? p.real_chance * p.odds - 1 - fee * (1 - 1 / p.odds) : null;
+            return (
+              <tr key={`${p.selection}|${p.market}|${p.side}|${p.line}`} className="border-b border-border/60 last:border-0">
+                <td className="px-3 py-2">
+                  <span className="mr-2 inline-block w-5 text-right text-xs text-muted-foreground">{p.best?.[order]}</span>
+                  <span className="font-medium">{p.selection}</span>{" "}
+                  <span className="text-xs text-muted-foreground">{p.market} {p.side} {num(p.line)} · {p.matchup}</span>
+                </td>
+                <td className={cn(cell, "font-semibold")}>{pct(p.real_chance)}</td>
+                <td className={cn(cell, "text-muted-foreground")}>{pct(p.probability)}</td>
+                <td className={cn(cell, "text-muted-foreground")}>{pct(p.odds ? 1 / p.odds : null)}</td>
+                <td className={cell}>{num(p.odds, 2)}</td>
+                <td className={cn(cell, back != null && tone(back))}>{signedPct(back)}</td>
+                <td className={cell} title={p.house?.bookmaker ?? undefined}>{num(p.house?.odds, 2)}</td>
+                <td className={cell}>{p.profile ? recentHits(p) : "—"}</td>
+                <td className={cell}><Status value={p.status} />{p.profit != null && p.status !== "pendente" && <span className={cn("ml-2", tone(p.profit))}>{money(p.profit)}</span>}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 function PickCard({ pick, fee, minOdds }: { pick: Pick; fee: number; minOdds?: number }) {
   const chance = pick.probability ?? 0;
   const price = pick.odds ? 1 / pick.odds : null;
   const ev = pick.odds ? chance * pick.odds - 1 : null;
   const recent = pick.profile?.recent ?? [];
-  const line = pick.line ?? 0;
-  const hits = recent.filter((g) => (pick.side === "Over" ? g.value > line : g.value < line)).length;
   const houseEv = pick.house && chance * pick.house.odds - 1;
   return (
     <article className={cn("flex flex-col gap-4 rounded-xl border bg-card p-4", pick.top_pick ? "border-primary/60" : "border-border")}>
@@ -100,7 +145,7 @@ function PickCard({ pick, fee, minOdds }: { pick: Pick; fee: number; minOdds?: n
             {([
               ["Temporada", num(pick.profile.season_mean)],
               ["Últ. 5", num(pick.profile.last5)],
-              ["Bateu", `${hits}/${recent.length}`],
+              ["Bateu", recentHits(pick)],
               ["Minutos", num(pick.minutes ?? pick.profile.minutes_last10, 0)],
             ] as const).map(([label, value]) => (
               <div key={label} title={label === "Bateu" ? "Vezes em que este palpite teria acertado nos últimos jogos" : undefined}>
@@ -121,24 +166,29 @@ function PickCard({ pick, fee, minOdds }: { pick: Pick; fee: number; minOdds?: n
   );
 }
 
-const inView = (p: Pick, view: string) => (view === "top" ? p.top_pick : view === "rule" ? !!p.rule : p.group === view);
+// Cada ordem tem as suas 50: num dia cheio, um palpite pode estar numa e não em outra.
+const inView = (p: Pick, view: string, order: string) => (view === "best" ? !!p.best?.[order] : view === "top" ? p.top_pick : view === "rule" ? !!p.rule : p.group === view);
 
 export default function LazyEdgeBettingPage() {
   const [day, setDay] = useState("");
   const [query, setQuery] = useState("");
-  const [view, setView] = useState("top");
+  const [picked, setView] = useState("best");
+  const [order, setOrder] = useState("balance");
   const [types, setTypes] = useState<string[]>([]);
   const [sides, setSides] = useState<string[]>([]);
   const { data, error, loading, reload } = useApi<Report>(`/api/external-picks/lazyedge/board${day && `?day=${day}`}`);
 
+  const view = picked === "best" && data && !data.best ? "top" : picked;
   const cards = (data?.cards ?? []).filter((p) =>
-    inView(p, view) && (!types.length || types.includes(p.market)) &&
+    inView(p, view, order) && (!types.length || types.includes(p.market)) &&
     (!sides.length || sides.includes(p.side)) && matchesName(p.selection, query));
   const closed = cards.filter((p) => p.status === "ganha" || p.status === "perdida");
   const profit = closed.reduce((sum, p) => sum + (p.profit ?? 0), 0);
   const isToday = data?.day === data?.today;
   const record = data?.indicated;
   const rule = data?.rule;
+  const best = data?.best?.find((b) => b.key === order);
+  if (view === "best") cards.sort((a, b) => (a.best?.[order] ?? 0) - (b.best?.[order] ?? 0));
 
   return (
     <>
@@ -168,23 +218,35 @@ export default function LazyEdgeBettingPage() {
             <Chips label="Palpite" options={SIDES} value={sides} onChange={setSides} />
           </div>
           <div className="flex w-fit flex-wrap rounded-lg border border-border bg-card p-0.5 text-xs" role="radiogroup" aria-label="Grupo">
-            {([["top", "Maior chance"], ...(rule ? [["rule", "Regra", "Os que cumprem a regra de aposta"] as const] : []), ...GROUPS] as const).map(([key, label, title]) => (
+            {([...(best ? [["best", "50 melhores", "Até 50 por dia: chance de 60% ou mais e acima do acerto que empata"] as const] : []), ["top", "Maior chance"], ...(rule ? [["rule", "Regra", "Os que cumprem a regra de aposta"] as const] : []), ...GROUPS] as const).map(([key, label, title]) => (
               <button key={key} role="radio" aria-checked={view === key} title={title} onClick={() => setView(key)} className={cn("rounded-md px-3 py-1", view === key ? "bg-accent font-medium" : "text-muted-foreground")}>
-                {label} <span className="tabular text-muted-foreground">{data.cards.filter((p) => inView(p, key)).length}</span>
+                {label} <span className="tabular text-muted-foreground">{data.cards.filter((p) => inView(p, key, order)).length}</span>
               </button>
             ))}
           </div>
 
           <Section
-            title={`${view === "top" ? "Maior chance" : view === "rule" ? "Cumprem a regra" : view} · ${shortDate(data.day)}`}
+            title={`${view === "best" ? "As 50 melhores" : view === "top" ? "Maior chance" : view === "rule" ? "Cumprem a regra" : view} · ${shortDate(data.day)}`}
             hint={loading ? "Atualizando…" : closed.length ? `${closed.filter((p) => p.status === "ganha").length} de ${closed.length} acertos, ${money(profit)} unidades` : `${cards.length} palpites`}
           >
             {isToday && data.cards.length > 0 && (
               <p className="text-xs text-muted-foreground">
-                Hoje o LazyEdge abre de graça só {data.cards[0].matchup}. Os outros jogos aparecem amanhã, já com resultado: escolha o dia acima.
+                Hoje o LazyEdge abre de graça só {data.cards[0].matchup}. Os outros jogos aparecem amanhã, já com resultado, só para conferência: escolha o dia acima.
               </p>
             )}
-            {cards.length ? (
+            {view === "best" && data.best && (
+              <>
+                <div className="flex w-fit flex-wrap rounded-lg border border-border bg-card p-0.5 text-xs" role="radiogroup" aria-label="Ordem da lista">
+                  {data.best.map((b) => (
+                    <button key={b.key} role="radio" aria-checked={order === b.key} title={ORDER_HINTS[b.key]} onClick={() => setOrder(b.key)} className={cn("rounded-md px-3 py-1", order === b.key ? "bg-accent font-medium" : "text-muted-foreground")}>{b.label}</button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {ORDER_HINTS[order]}. Só entra quem tem 60% ou mais de chance e passa do acerto que empata: a lista pode ter menos de 50, porque completar com o resto daria palpite ruim. “Chance corrigida” é a do LazyEdge descontado o que ele costuma exagerar; ela acompanha o preço do mercado e não prova vantagem.
+                </p>
+              </>
+            )}
+            {view === "best" && cards.length ? <BestTable picks={cards} order={order} fee={data.exchange_fee} /> : cards.length ? (
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {cards.map((p) => <PickCard key={`${data.day}|${p.selection}|${p.market}|${p.side}|${p.line}`} pick={p} fee={data.exchange_fee} minOdds={rule?.odds} />)}
               </div>
@@ -194,6 +256,16 @@ export default function LazyEdgeBettingPage() {
               </EmptyState>
             )}
           </Section>
+
+          {best && (
+            <Section title={`Como foram as 50 melhores · ${best.label}`} hint="1 unidade por palpite, no preço do mercado de previsão">
+              <Breakdown rows={best.rows} />
+              <p className="text-xs text-muted-foreground">
+                {best.rows.map((r) => r.ci95 && r.settled >= FEW ? `${r.label}: margem de erro do retorno de ${signedPct(r.ci95[0])} a ${signedPct(r.ci95[1])}. ` : r.settled ? `${r.label}: poucos palpites, ainda não prova nada. ` : "")}
+                A lista foi montada olhando esses mesmos dias, então lucro futuro não está provado. A conta usa o preço médio do mercado de previsão e comprar custa mais: com isso e a taxa, o ganho pode ser zero ou negativo. Nas casas de aposta, nas 12 noites em que houve a mesma linha, não houve lucro.
+              </p>
+            </Section>
+          )}
 
           {rule && (
             <Section title="Regra de aposta" hint={`palpites de ${shortDate(rule.first)} em diante`}>

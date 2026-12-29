@@ -406,7 +406,7 @@ def test_contrato_do_comparativo(client, monkeypatch):  # noqa: F811
     page = client.get("/api/external-picks/lazyedge/board", params={"day": day}).json()
     _has(
         page,
-        {"error", "day", "today", "first", "exchange_fee", "cards", "indicated", "rule", "tables"},
+        {"error", "day", "today", "first", "exchange_fee", "cards", "indicated", "best", "rule", "tables"},
         "lazyedge-betting/Report",
     )
     assert page["day"] == day and page["cards"] == [] and page["indicated"]["ci95"] is None
@@ -415,5 +415,7 @@ def test_contrato_do_comparativo(client, monkeypatch):  # noqa: F811
         {"settled", "wins", "win_rate", "price", "roi_after_fee", "days", "said"},
         "indicated",
     )
+    assert [b["key"] for b in page["best"]] == ["balance", "hit", "edge"]
+    _has(page["best"][0]["rows"][0], {"label", "settled", "win_rate", "price", "roi", "ci95"}, "best")
     _has(page["rule"], {"settled", "win_rate", "said", "ci95", "chance", "odds", "first", "picks"}, "rule")
     assert client.get("/api/external-picks/lazyedge/board", params={"day": "ontem"}).status_code == 422

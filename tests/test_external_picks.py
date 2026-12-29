@@ -368,6 +368,9 @@ def test_betting_intelligence_do_lazyedge(tmp_path, sources, monkeypatch):
     assert card["matchup"] == "NOP @ LAL"  # sigla do nosso banco
     assert card["top_pick"] and card["house"] == {"odds": 1.8, "bookmaker": "Casa", "probability": 0.6}
     assert [g["value"] for g in card["profile"]["recent"]] == [7.0, 4.0]  # só jogos antes do dia pedido
+    assert card["best"] == {"balance": 1, "hit": 1, "edge": 1} and 0.625 < card["real_chance"] < 0.69
+    old, new = report["best"][0]["rows"]
+    assert (old["settled"], old["wins"], new["settled"]) == (2, 2, 0)  # dias antes e depois de montar a lista
     past = external_picks.lazyedge_board(db, today, date(2026, 12, 26), [])["cards"]
     assert [(p["selection"], p["status"], p["top_pick"], p["house"]) for p in past] == [
         ("Jake LaRavia", "ganha", True, None), ("Austin Reaves", "ganha", True, None),
@@ -434,3 +437,26 @@ def test_regra_de_aposta_guarda_o_palpite_como_estava_quando_cumpriu(tmp_path, m
     assert (kept["probability"], kept["odds"], kept["status"], kept["value"]) == (0.65, 1.53, "ganha", 4.0)
     record = external_picks._record("Regra", external_picks._listed({"x": kept}))
     assert (record["settled"], record["days"]) == (1, 1) and record["profit"] == pytest.approx(0.53)
+
+
+def test_melhores_do_dia_cortam_palpite_fraco_e_preco_que_nao_existia():
+    def pick(player: str, price: float, chance: float, stat: str = "reb") -> dict:
+        row = FREE | {"player": player, "stat": stat}
+        return external_picks._lazyedge_pick("2026-12-29", "HOU @ LAL", row, "Under", price, chance)
+
+    names = lambda order, picks: [p["selection"] for p in external_picks._lazyedge_best(picks, order)]  # noqa: E731
+    picks = [
+        pick("Favorito", 0.70, 0.71), pick("Vantagem", 0.50, 0.65), pick("Chance", 0.62, 0.72),
+        pick("Abaixo de 60", 0.40, 0.599), pick("Preço cobra tudo", 0.66, 0.66),
+        pick("Três", 0.5, 0.7, "3pm"),
+    ]  # fmt: skip
+    assert names("balance", picks) == ["Chance", "Favorito", "Vantagem"]
+    assert names("hit", picks) == ["Favorito", "Chance", "Vantagem"]
+    assert names("edge", picks) == ["Vantagem", "Chance", "Favorito"]
+    many = [pick(f"Jogador {n}", 0.5, 0.6 + n / 1000) for n in range(60)]
+    assert len(names("balance", many)) == 50 and names("balance", many)[0] == "Jogador 59"
+    # Conta refeita à mão: −0,0319 + 0,8991 × logit(0,65) + 0,1869 × logit(0,72).
+    assert external_picks._real_chance(0.72, 1 / 0.65) == pytest.approx(0.6684, abs=1e-4)
+    assert external_picks._real_chance(1.0, 2.0) < 0.75 and external_picks._real_chance(1.0, 1.0) < 1  # 100%
+    ghost = pick("Linha sem negócio", 0.55, 1.0) | {"seal": 1}
+    assert [p["selection"] for p in external_picks._listed({"a": ghost, "b": picks[1]})] == ["Vantagem"]
